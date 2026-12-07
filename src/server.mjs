@@ -1,0 +1,364 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const APP_URI = "ui://joyuan-annotator/app.html";
+const APP_HTML_PATH = process.env.JOYUAN_ANNOTATOR_HTML || path.join(__dirname, "app.html");
+const HELPER_PY_PATH = path.join(__dirname, "image_helper.py");
+
+function findPythonExe() {
+  const candidates = [];
+  if (process.env.JOYUAN_PYTHON) candidates.push(process.env.JOYUAN_PYTHON);
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (localAppData) {
+    const pyRoot = path.join(localAppData, "Programs", "Python");
+    if (fs.existsSync(pyRoot)) {
+      const dirs = fs
+        .readdirSync(pyRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^Python3/i.test(d.name))
+        .map((d) => d.name)
+        .sort()
+        .reverse();
+      for (const d of dirs) {
+        const exe = path.join(pyRoot, d, "python.exe");
+        if (fs.existsSync(exe)) candidates.push(exe);
+      }
+    }
+  }
+  candidates.push("python");
+  for (const c of candidates) {
+    if (c === "python" || fs.existsSync(c)) return c;
+  }
+  return "python";
+}
+
+const PYTHON_EXE = findPythonExe();
+
+function runHelper(payload) {
+  return new Promise((resolve, reject) => {
+    const isGuiAction = payload?.action === "pick_file";
+    let exe = PYTHON_EXE;
+    if (isGuiAction && exe.toLowerCase().endsWith("python.exe")) {
+      const pyw = exe.slice(0, -10) + "pythonw.exe";
+      if (fs.existsSync(pyw)) exe = pyw;
+    }
+    const child = spawn(exe, ["-X", "utf8", "-B", HELPER_PY_PATH], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: !isGuiAction,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => reject(err));
+    child.on("close", () => {
+      try {
+        const parsed = JSON.parse(stdout || "{}");
+        resolve(parsed);
+      } catch (e) {
+        reject(new Error(`image_helper 输出解析失败: ${stderr || stdout || e.message}`));
+      }
+    });
+    child.stdin.write(JSON.stringify(payload));
+    child.stdin.end();
+  });
+}
+
+function loadLocalConfig() {
+  const cfgPath =
+    (process.env.JOYUAN_ANNOTATOR_CONFIG || "").trim() ||
+    path.join(os.homedir(), ".gemini", "plugin_data", "joyuan-annotator", "config.json");
+  try {
+    if (!fs.existsSync(cfgPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function defaultProjectDir() {
+  const envDirs = (process.env.JOYUAN_ANNOTATOR_DEFAULT_DIRS || "")
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const cfg = loadLocalConfig();
+  const cfgDirs = Array.isArray(cfg.defaultDirs)
+    ? cfg.defaultDirs.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const candidates = [
+    ...envDirs,
+    ...cfgDirs,
+    process.cwd(),
+    path.join(os.homedir(), "Pictures"),
+    os.homedir(),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // ignore
+    }
+  }
+  return process.cwd();
+}
+
+const server = new McpServer({
+  name: "joyuan-annotator",
+  version: "1.0.0",
+});
+
+// UI Resource (SEP-1865 / Antigravity MCP Apps)
+server.registerResource(
+  "JOYUAN Image Annotator App",
+  APP_URI,
+  {
+    mimeType: "text/html;profile=mcp-app",
+    description: "JOYUAN 室内/建筑局部框选改图画板",
+    _meta: {
+      ui: {
+        prefersBorder: false,
+      },
+    },
+  },
+  async () => {
+    const html = fs.readFileSync(APP_HTML_PATH, "utf8");
+    return {
+      contents: [
+        {
+          uri: APP_URI,
+          mimeType: "text/html;profile=mcp-app",
+          text: html,
+        },
+      ],
+    };
+  }
+);
+
+// 1. Primary tool (Model + Side Pane + Global Sidebar entrypoints)
+server.registerTool(
+  "open_annotator",
+  {
+    title: "JOYUAN 改图画板",
+    description:
+      "打开 JOYUAN 局部框选改图画板（支持鼠标拖拽半透明编号方框、旁注逐项修改要求、一键发送结构化改图指令回当前对话并联动原片无损回贴）。所有参数均可选；不传参数时打开默认目录浏览器。",
+    inputSchema: {
+      imagePath: z.string().optional().describe("待标注的效果图或实景照片绝对路径（可选）"),
+      baseImagePath: z.string().optional().describe("可选：对应的原始高清 Enscape/实景底图路径（用于按住对比原图与高清锚定）"),
+      projectDir: z.string().optional().describe("可选：项目目录路径，便于在画板内快速切换该项目下其他图片"),
+      title: z.string().optional().describe("可选：本次改图任务标题"),
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_URI,
+      },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "JOYUAN 改图画板" },
+          { type: "global", title: "JOYUAN 改图画板" },
+        ],
+      },
+    },
+  },
+  async (args = {}) => {
+    const imagePath = (args.imagePath || "").trim();
+    const baseImagePath = (args.baseImagePath || "").trim();
+    let projectDir = (args.projectDir || "").trim();
+    if (!projectDir && imagePath) {
+      projectDir = path.dirname(imagePath);
+    }
+    if (!projectDir) {
+      projectDir = defaultProjectDir();
+    }
+
+    let recentImages = [];
+    if (!imagePath) {
+      try {
+        const recRes = await runHelper({ action: "recent", limit: 12 });
+        if (recRes?.ok && Array.isArray(recRes.images)) {
+          recentImages = recRes.images;
+        }
+      } catch {
+        recentImages = [];
+      }
+    }
+
+    const structured = {
+      imagePath,
+      baseImagePath,
+      projectDir,
+      recentImages,
+      title: (args.title || "").trim() || (imagePath ? path.basename(imagePath) : "JOYUAN 局部改图画板"),
+    };
+
+    const summary = imagePath
+      ? `已在右侧边栏打开 JOYUAN 改图画板，载入图片：${imagePath}。请在画板上拖拽半透明编号框并在下方/右侧输入各区修改要求，点击“发送到对话开始改图”即可自动触发改图。`
+      : `已打开 JOYUAN 改图画板（当前浏览目录：${projectDir}）。请在画板内选择要修改的图片并框选区域。`;
+
+    return {
+      content: [{ type: "text", text: summary }],
+      structuredContent: structured,
+    };
+  }
+);
+
+// 2. App-only tool: load scaled preview image (keeps trajectory CallToolResult small)
+server.registerTool(
+  "app_load_image",
+  {
+    title: "Load Image Preview",
+    description: "App-only: load a crisp preview DataURL and original dimensions for a local or network image.",
+    inputSchema: {
+      imagePath: z.string().describe("Image path"),
+      maxEdge: z.number().optional().describe("Max preview edge in pixels (default 1600)"),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ imagePath, maxEdge }) => {
+    const res = await runHelper({ action: "load", imagePath, maxEdge: maxEdge || 1600 });
+    return {
+      content: [{ type: "text", text: res.ok ? `Loaded ${res.name}` : res.error || "Failed" }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+// 3. App-only tool: fast single-level directory & image browser
+server.registerTool(
+  "app_browse_images",
+  {
+    title: "Browse Directory Images",
+    description: "App-only: fast single-level list of subfolders and images inside a directory.",
+    inputSchema: {
+      dirPath: z.string().optional().describe("Directory path to browse"),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ dirPath }) => {
+    const res = await runHelper({
+      action: "browse",
+      dirPath: dirPath || defaultProjectDir(),
+    });
+    return {
+      content: [{ type: "text", text: res.ok ? `Browsed ${res.dir}` : res.error || "Failed" }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+// 3b. App-only tool: list most recent generated images from configured usage ledger
+server.registerTool(
+  "app_recent_images",
+  {
+    title: "Recent Generated Images",
+    description: "App-only: list most recent AI-generated images from the configured usage ledger.",
+    inputSchema: {
+      limit: z.number().optional(),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ limit }) => {
+    const res = await runHelper({ action: "recent", limit: limit || 16 });
+    return {
+      content: [{ type: "text", text: `Found ${res.images?.length || 0} recent images` }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+// 3c. App-only tool: open native Windows OpenFileDialog to pick any image
+server.registerTool(
+  "app_pick_file",
+  {
+    title: "Pick Image File Dialog",
+    description: "App-only: open native Windows OpenFileDialog to pick a local or network image.",
+    inputSchema: {
+      initialDir: z.string().optional(),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ initialDir }) => {
+    const res = await runHelper({ action: "pick_file", initialDir: initialDir || defaultProjectDir() });
+    return {
+      content: [{ type: "text", text: res.path || "cancelled" }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+// 4. App-only tool: render high-DPI red-box annotated image & build conversation edit prompt
+server.registerTool(
+  "app_export_annotations",
+  {
+    title: "Export Annotations",
+    description: "App-only: render numbered red-box guide image, save exact pixel coordinates JSON, and return structured edit prompt.",
+    inputSchema: {
+      imagePath: z.string(),
+      baseImagePath: z.string().optional(),
+      globalNote: z.string().optional(),
+      sizeTier: z.enum(["1K", "2K", "4K"]).optional(),
+      stylePreset: z.string().optional(),
+      restoreComposite: z.boolean().optional(),
+      boxes: z.array(
+        z.object({
+          x1: z.number(),
+          y1: z.number(),
+          x2: z.number(),
+          y2: z.number(),
+          tag: z.string().optional(),
+          instruction: z.string().optional(),
+        })
+      ),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async (params) => {
+    const res = await runHelper({ action: "export", ...params });
+    return {
+      content: [{ type: "text", text: res.ok ? `Exported ${res.annotatedImagePath}` : res.error || "Export failed" }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+const transport = new StdioServerTransport();
+await server.connect(transport);

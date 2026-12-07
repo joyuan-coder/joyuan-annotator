@@ -1,0 +1,12 @@
+# Dependencies
+node_modules/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Logs & temp files
+*.log
+.DS_Store
+Thumbs.db
+*.tmp

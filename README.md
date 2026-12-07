@@ -1,0 +1,89 @@
+# JOYUAN 改图画板（`joyuan-annotator`）
+
+一个面向 **Antigravity MCP Apps（SEP-1865）** 的原生侧边栏图像标注插件，专为建筑、室内效果图的局部改图工作流设计：支持在侧边栏画板中拖拽半透明编号方框、为每个区域填写修改要求、生成带标号指引图与原图精确像素坐标 JSON，并一键发回当前对话触发局部重绘与原片无损回贴。
+
+## 核心特性
+
+- **原生侧边栏交互（MCP App）**：无需切出编辑器，直接作为侧边栏画板运行，并支持通过 `@modelcontextprotocol/ext-apps` 将结构化改图指令一键发回对话。
+- **半透明彩色编号框选**：支持多区域拖拽标注、调整、删除、预设快捷标签与整图补充说明，导出时自动按原图分辨率精确换算归一化与像素坐标（`orig_rect` / `orig_px`）。
+- **轻量高速图库浏览**：
+  - 单层 `os.scandir` 目录扫描，浏览本地或共享网络目录不卡顿。
+  - 支持调用系统原生置顶选图弹窗（`tkinter.filedialog` + HiDPI 适配）。
+  - 支持挂载可选的近期出图 JSON 账本，快速回溯历史成图。
+- **单文件零运行时依赖打包**：`build.mjs` 将服务端与前端界面分别打包为单个 `dist/server.mjs` 与内联版 `dist/app.html`，运行时插件目录无需携带 `node_modules`。
+
+## 环境要求
+
+- **Node.js**：`20+`
+- **Python**：`3.9+`（需安装 Pillow：`pip install pillow`；Windows 自带 `tkinter` 用于原生选图弹窗）
+
+## 快速开始
+
+1. 克隆仓库并安装构建依赖：
+   ```bash
+   git clone https://github.com/joyuan-coder/joyuan-annotator.git
+   cd joyuan-annotator
+   npm install
+   ```
+
+2. 构建插件（默认输出到 `~/.gemini/config/plugins/joyuan-annotator`，也可传入自定义输出目录）：
+   ```bash
+   npm run build
+   # 或指定输出路径：
+   node build.mjs /path/to/plugins/joyuan-annotator
+   ```
+   构建脚本内置 4 道质量门禁：
+   - `dist/app.html` 模板完整性与内联 `<script>` `node --check`
+   - `dist/server.mjs` `node --check`
+   - `dist/image_helper.py` `py_compile` 语法检查
+   - `plugin.json` / `mcp_config.json` 校验（若本机安装 `agy` CLI，会自动执行 `agy plugin validate --strict`）
+
+3. 运行端到端冒烟测试：
+   ```bash
+   npm test
+   ```
+   测试会自动生成临时测试图片，通过标准输入输出 JSON-RPC 完整验证 `initialize`、`tools/list`、`resources/read`、`open_annotator`、`app_load_image`、`app_browse_images` 与 `app_export_annotations`。
+
+## 可选本地配置（零硬编码）
+
+插件开箱即用，未配置时默认使用当前工作目录 / 系统图片目录与通用改图指令模板。如需对接团队共享目录、近期出图账本或自定义生图引擎文案，可通过以下任意一种方式配置：
+
+### 方式一：本地配置文件（推荐）
+
+在 `~/.gemini/plugin_data/joyuan-annotator/config.json` 创建配置文件（路径也可通过环境变量 `JOYUAN_ANNOTATOR_CONFIG` 指定）：
+
+```json
+{
+  "defaultDirs": [
+    "D:\\Projects\\2026",
+    "D:\\Renderings"
+  ],
+  "ledgerPaths": [
+    "D:\\Renderings\\ledger\\monthly_usage.json"
+  ],
+  "promptEngine": "My Image Studio",
+  "compositeCmd": "`my_composite.py`"
+}
+```
+
+### 方式二：环境变量
+
+- `JOYUAN_ANNOTATOR_CONFIG`：自定义 `config.json` 路径
+- `JOYUAN_ANNOTATOR_DEFAULT_DIRS`：默认浏览目录列表（分号 `;` 或逗号 `,` 分隔）
+- `JOYUAN_ANNOTATOR_LEDGER_PATHS`：近期出图账本 JSON 路径列表（分号 `;` 或逗号 `,` 分隔）
+- `JOYUAN_ANNOTATOR_PROMPT_ENGINE`：导出提示词中的改图引擎名称
+- `JOYUAN_ANNOTATOR_COMPOSITE_CMD`：开启“原片无损局部回贴”时提示的回贴命令
+- `JOYUAN_PYTHON`：指定运行 `image_helper.py` 的 Python 可执行文件路径
+
+## 目录结构
+
+- `src/server.mjs`：MCP Server 与工具注册（`open_annotator`、`app_load_image`、`app_browse_images`、`app_recent_images`、`app_pick_file`、`app_export_annotations`）
+- `src/app.template.html`：侧边栏画板界面 HTML / CSS 模板
+- `src/app.js`：前端交互与 Canvas 框选逻辑
+- `src/image_helper.py`：基于 Pillow 的图像读取、目录浏览、账本查询、原生选图弹窗与高清标号导出脚本
+- `build.mjs`：esbuild 单文件打包与 4 道发布校验脚本
+- `test_e2e.mjs`：自包含 MCP JSON-RPC 端到端冒烟测试
+
+## License
+
+[MIT](./LICENSE)
