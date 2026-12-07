@@ -50,12 +50,13 @@
 
 ### 方式一：本地配置文件（推荐）
 
-在 `~/.gemini/plugin_data/joyuan-annotator/config.json` 创建配置文件（路径也可通过环境变量 `JOYUAN_ANNOTATOR_CONFIG` 指定）：
+在 `~/.gemini/plugin_data/joyuan-annotator/config.json` 创建配置文件（路径也可通过环境变量 `JOYUAN_ANNOTATOR_CONFIG` 指定；`defaultDirs` 支持 `{year}` 当年与 `{prev_year}` 上一年动态年份占位符）：
 
 ```json
 {
   "defaultDirs": [
-    "D:\\Projects\\2026",
+    "D:\\Projects\\{year}",
+    "D:\\Projects\\{prev_year}",
     "D:\\Renderings"
   ],
   "ledgerPaths": [

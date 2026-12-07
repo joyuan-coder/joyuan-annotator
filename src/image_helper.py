@@ -49,14 +49,23 @@ def _split_env_paths(env_name: str) -> list[str]:
     return [p for p in parts if p]
 
 
+def expand_dir_placeholders(raw: str) -> str:
+    year = datetime.now().year
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    s = s.replace("{year}", str(year)).replace("{prev_year}", str(year - 1))
+    return os.path.expanduser(os.path.expandvars(s))
+
+
 def get_default_dirs() -> list[str]:
     dirs: list[str] = []
-    dirs.extend(_split_env_paths("JOYUAN_ANNOTATOR_DEFAULT_DIRS"))
+    dirs.extend(expand_dir_placeholders(d) for d in _split_env_paths("JOYUAN_ANNOTATOR_DEFAULT_DIRS"))
     cfg_dirs = load_local_config().get("defaultDirs")
     if isinstance(cfg_dirs, list):
-        dirs.extend(str(d).strip() for d in cfg_dirs if str(d).strip())
+        dirs.extend(expand_dir_placeholders(str(d)) for d in cfg_dirs if str(d).strip())
     dirs.extend([os.getcwd(), str(Path.home() / "Pictures"), str(Path.home())])
-    return dirs
+    return [d for d in dirs if d]
 
 
 def get_ledger_paths() -> list[Path]:

@@ -91,14 +91,25 @@ function loadLocalConfig() {
   }
 }
 
+function expandDirPlaceholders(raw) {
+  const year = new Date().getFullYear();
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replaceAll("{year}", String(year)).replaceAll("{prev_year}", String(year - 1));
+  if (s.startsWith("~/") || s.startsWith("~\\")) {
+    s = path.join(os.homedir(), s.slice(2));
+  }
+  return s;
+}
+
 function defaultProjectDir() {
   const envDirs = (process.env.JOYUAN_ANNOTATOR_DEFAULT_DIRS || "")
     .split(/[;,]/)
-    .map((s) => s.trim())
+    .map((s) => expandDirPlaceholders(s))
     .filter(Boolean);
   const cfg = loadLocalConfig();
   const cfgDirs = Array.isArray(cfg.defaultDirs)
-    ? cfg.defaultDirs.map((s) => String(s || "").trim()).filter(Boolean)
+    ? cfg.defaultDirs.map((s) => expandDirPlaceholders(s)).filter(Boolean)
     : [];
   const candidates = [
     ...envDirs,
