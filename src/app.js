@@ -425,6 +425,20 @@ function renderBoxList(focusUid = null) {
       tagsRow.appendChild(btn);
     });
 
+    const lexQuickBtn = document.createElement("button");
+    lexQuickBtn.type = "button";
+    lexQuickBtn.className = "tag-pill lex-shortcut";
+    lexQuickBtn.textContent = "+ 从词库选";
+    lexQuickBtn.title = "打开建筑/室内实拍词库，点选词条直接填入该区域";
+    lexQuickBtn.addEventListener("click", () => {
+      state.selectedUid = b.uid;
+      state.lexTarget = "auto";
+      renderBoxList();
+      draw();
+      setLexiconOpen(true, true);
+    });
+    tagsRow.appendChild(lexQuickBtn);
+
     const ta = document.createElement("textarea");
     ta.className = "box-input";
     ta.rows = 2;
@@ -1146,14 +1160,24 @@ directPathInput.addEventListener("keydown", (e) => {
 btnSend.addEventListener("click", () => exportAndDispatch(false));
 btnCopy.addEventListener("click", () => exportAndDispatch(true));
 
+function setLexiconOpen(open, focusSearch = false) {
+  state.lexiconOpen = Boolean(open);
+  if (lexiconPanel) lexiconPanel.classList.toggle("open", state.lexiconOpen);
+  if (btnLexicon) {
+    btnLexicon.classList.toggle("active", state.lexiconOpen);
+    btnLexicon.textContent = state.lexiconOpen ? "✨ 收起词库 ▴" : "✨ 词库助手 ▾";
+  }
+  if (state.lexiconOpen) {
+    renderLexicon();
+    if (focusSearch && lexSearchInput) {
+      requestAnimationFrame(() => lexSearchInput.focus());
+    }
+  }
+}
+
 if (btnLexicon) {
   btnLexicon.addEventListener("click", () => {
-    state.lexiconOpen = !state.lexiconOpen;
-    lexiconPanel.classList.toggle("open", state.lexiconOpen);
-    btnLexicon.classList.toggle("active", state.lexiconOpen);
-    if (state.lexiconOpen) {
-      renderLexicon();
-    }
+    setLexiconOpen(!state.lexiconOpen, !state.lexiconOpen);
   });
 }
 if (lexSearchInput) {
@@ -1179,7 +1203,7 @@ if (lexTargetBtn) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.1.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "1.1.1" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
