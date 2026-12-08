@@ -59,13 +59,18 @@ jobs:
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
           (cd release-pkg && zip -r "../${ZIP_NAME}" joyuan-annotator)
           cat > release_notes.md <<'EOF'
-          ## 安装方法（开箱即用，无需 Node.js）
+          ## 一行命令安装 / 升级（推荐，无需 Node.js）
+
+          - **Windows (PowerShell)**：`irm https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.ps1 | iex`
+          - **macOS / Linux**：`curl -fsSL https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.sh | bash`
+
+          ## 手动解压安装
 
           1. 下载下方附件 `joyuan-annotator-*.zip` 并解压到本机插件目录：
              - **Windows**：`%USERPROFILE%\.gemini\config\plugins\joyuan-annotator`
              - **macOS / Linux**：`~/.gemini/config/plugins/joyuan-annotator`
           2. 确保本机 Python 3.9+ 已安装 Pillow：`pip install pillow`
-          3. 重启 Antigravity 即可在侧边栏看到 **JOYUAN 改图画板**。
+          3. 重启 Antigravity 即可在侧边栏看到 **JOYUAN 改图画板**（升级不会覆盖你的本地 `config.json`）。
 
           ---
           EOF

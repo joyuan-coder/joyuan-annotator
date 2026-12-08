@@ -671,6 +671,71 @@
     [data-theme="dark"] .tb-btn.lexicon-trigger { color: #60a5fa; }
     [data-theme="dark"] .tag-pill.lex-shortcut { color: #60a5fa; }
     [data-theme="dark"] .tag-pill.lex-shortcut:hover { color: #93c5fd; }
+
+    /* Update Badge & Popover */
+    .tb-btn.update-badge {
+      display: none;
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.55);
+      color: #b45309;
+      font-weight: 600;
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .tb-btn.update-badge:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.24);
+      border-color: #d97706;
+    }
+    @media (prefers-color-scheme: dark) {
+      .tb-btn.update-badge { color: #fbbf24; }
+    }
+    [data-theme="dark"] .tb-btn.update-badge { color: #fbbf24; }
+
+    .update-popover {
+      position: absolute;
+      top: 46px;
+      left: 10px;
+      width: min(340px, calc(100% - 20px));
+      background: var(--color-background-secondary, #1b1d22);
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.16));
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      padding: 12px;
+      z-index: 35;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .update-popover.open { display: flex; }
+    .update-pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .update-pop-ver {
+      font-size: 12px;
+      color: var(--color-text-secondary, #9ca3af);
+    }
+    .update-pop-notes {
+      max-height: 120px;
+      overflow-y: auto;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--color-background-primary, #141518);
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.1));
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      color: var(--color-text-secondary, #9ca3af);
+    }
+    .update-pop-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
   </style>
 </head>
 <body>
@@ -682,6 +747,7 @@
         <span id="fileTitle" class="file-title">JOYUAN 改图画板</span>
         <span id="dimBadge" class="pill" style="display:none"></span>
         <span id="statusBadge" class="pill accent" style="display:none"></span>
+        <button id="btnUpdateBadge" type="button" class="tb-btn update-badge" title="发现新版本，点击查看更新详情或一键升级"></button>
       </div>
       <div class="topbar-right">
         <div class="btn-group">
@@ -785,6 +851,19 @@
       </div>
       <div id="fileGrid" class="file-grid">
         <div class="drawer-hint">正在加载最近生图与项目目录...</div>
+      </div>
+    </div>
+
+    <div id="updatePopover" class="update-popover">
+      <div class="update-pop-head">
+        <span id="updatePopTitle">发现新版本</span>
+        <button id="btnCloseUpdate" type="button" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div id="updatePopVer" class="update-pop-ver"></div>
+      <div id="updatePopNotes" class="update-pop-notes"></div>
+      <div class="update-pop-actions">
+        <button id="btnApplyUpdate" type="button" class="btn-primary" style="padding:6px 10px;font-size:12px">立即一键更新</button>
+        <button id="btnCopyUpdateCmd" type="button" class="btn-secondary" style="padding:6px 10px;font-size:12px">复制升级命令</button>
       </div>
     </div>
 

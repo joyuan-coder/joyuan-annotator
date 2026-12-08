@@ -20,7 +20,22 @@
 
 ## 快速开始
 
-### 方式一：直接下载成品安装包（推荐，无需 Node.js）
+### 方式一：一行命令安装 / 升级（推荐，无需 Node.js 与 Git）
+
+首次安装与后续版本升级均使用同一行命令，自动从 GitHub Releases 拉取最新版成品并保留你的本地配置文件：
+
+- **Windows（PowerShell）**：
+  ```powershell
+  irm https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.ps1 | iex
+  ```
+- **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.sh | bash
+  ```
+
+> 插件已内置 **24 小时静默检查新版** 与 **画板内一键安全更新**（检测到新版时顶栏出现 `↑ 新版` 提示徽章，点击即可一键更新；也可在仓库右上角 **Watch → Custom → Releases** 订阅更新邮件）。
+
+### 方式二：手动下载 Releases 安装包
 
 1. 前往仓库右侧 [**Releases**](https://github.com/joyuan-coder/joyuan-annotator/releases) 页面，下载最新版本的 `joyuan-annotator-v*.zip`。
 2. 解压到 Antigravity 插件目录：
@@ -28,7 +43,7 @@
    - **macOS / Linux**：`~/.gemini/config/plugins/joyuan-annotator`
 3. 确保本机 Python 3.9+ 已安装 Pillow（`pip install pillow`），重启 Antigravity 即可使用。
 
-### 方式二：从源码构建（二次开发）
+### 方式三：从源码构建（二次开发）
 
 1. 克隆仓库并安装构建依赖：
    ```bash
@@ -75,6 +90,7 @@
   ],
   "promptEngine": "My Image Studio",
   "compositeCmd": "`my_composite.py`",
+  "checkUpdates": true,
   "customLexicon": [
     {
       "label": "公司高频专用材质",

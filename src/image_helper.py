@@ -7,8 +7,13 @@ import base64
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -26,6 +31,11 @@ BOX_COLORS = [
     (168, 85, 247),   # 5: purple
     (236, 72, 153),   # 6: pink
 ]
+
+GITHUB_REPO = "joyuan-coder/joyuan-annotator"
+RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
+UPDATE_CACHE_TTL_SEC = 86400
 
 
 def load_local_config() -> dict:
@@ -507,6 +517,186 @@ def cmd_export(req: dict) -> dict:
     }
 
 
+def parse_semver(ver: str) -> tuple[int, int, int]:
+    cleaned = str(ver or "").strip().lstrip("vV").split("-", 1)[0]
+    parts = cleaned.split(".")
+    if len(parts) != 3:
+        return (0, 0, 0)
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return (0, 0, 0)
+
+
+def _cache_file_path() -> Path:
+    return Path.home() / ".gemini" / "plugin_data" / "joyuan-annotator" / "update_check_cache.json"
+
+
+def _write_update_cache(payload: dict) -> None:
+    try:
+        fp = _cache_file_path()
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def cmd_check_update(req: dict) -> dict:
+    current_ver = str(req.get("currentVersion") or "0.0.0").strip().lstrip("vV")
+    force = bool(req.get("force", False))
+    cfg = load_local_config()
+    if os.environ.get("JOYUAN_ANNOTATOR_NO_UPDATE_CHECK") == "1" or cfg.get("checkUpdates") is False:
+        return {
+            "ok": True,
+            "checked": False,
+            "disabled": True,
+            "currentVersion": current_ver,
+            "hasUpdate": False,
+        }
+
+    cache_fp = _cache_file_path()
+    now_ts = time.time()
+    if not force and cache_fp.is_file():
+        try:
+            cached = json.loads(cache_fp.read_text(encoding="utf-8"))
+            if (now_ts - float(cached.get("checkedAt", 0))) < UPDATE_CACHE_TTL_SEC:
+                latest_ver = str(cached.get("latestVersion") or "").lstrip("vV")
+                has_upd = parse_semver(latest_ver) > parse_semver(current_ver)
+                return {
+                    "ok": True,
+                    "checked": True,
+                    "fromCache": True,
+                    "currentVersion": current_ver,
+                    "latestVersion": latest_ver,
+                    "hasUpdate": has_upd,
+                    "releaseUrl": str(cached.get("releaseUrl") or ""),
+                    "downloadUrl": str(cached.get("downloadUrl") or ""),
+                    "releaseNotes": str(cached.get("releaseNotes") or ""),
+                }
+        except Exception:
+            pass
+
+    try:
+        request = urllib.request.Request(
+            RELEASE_API_URL,
+            headers={
+                "User-Agent": f"joyuan-annotator/{current_ver}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return {
+            "ok": True,
+            "checked": False,
+            "currentVersion": current_ver,
+            "hasUpdate": False,
+        }
+
+    tag_name = str(data.get("tag_name") or "").strip()
+    latest_ver = tag_name.lstrip("vV")
+    release_url = str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases").strip()
+    notes_raw = str(data.get("body") or "").strip()
+    release_notes = (notes_raw[:400] + "...") if len(notes_raw) > 400 else notes_raw
+
+    download_url = ""
+    for asset in (data.get("assets") or []):
+        if not isinstance(asset, dict):
+            continue
+        cand = str(asset.get("browser_download_url") or "").strip()
+        if cand.startswith(ALLOWED_DOWNLOAD_PREFIX) and cand.lower().endswith(".zip"):
+            download_url = cand
+            break
+
+    cache_payload = {
+        "checkedAt": now_ts,
+        "latestVersion": latest_ver,
+        "releaseUrl": release_url,
+        "downloadUrl": download_url,
+        "releaseNotes": release_notes,
+    }
+    _write_update_cache(cache_payload)
+
+    return {
+        "ok": True,
+        "checked": True,
+        "fromCache": False,
+        "currentVersion": current_ver,
+        "latestVersion": latest_ver,
+        "hasUpdate": parse_semver(latest_ver) > parse_semver(current_ver),
+        "releaseUrl": release_url,
+        "downloadUrl": download_url,
+        "releaseNotes": release_notes,
+    }
+
+
+def cmd_apply_update(req: dict) -> dict:
+    download_url = str(req.get("downloadUrl") or "").strip()
+    plugin_root_raw = str(req.get("pluginRoot") or "").strip()
+    target_ver = str(req.get("latestVersion") or "").strip().lstrip("vV")
+
+    if not (download_url.startswith(ALLOWED_DOWNLOAD_PREFIX) and download_url.lower().endswith(".zip")):
+        return {"ok": False, "error": "拒绝非官方来源的更新包地址"}
+
+    plugin_root = Path(plugin_root_raw).resolve() if plugin_root_raw else Path("")
+    if not plugin_root_raw or not (plugin_root / "plugin.json").is_file():
+        return {"ok": False, "error": f"无效的插件安装目录: {plugin_root_raw}"}
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="joyuan-annotator-upd-") as tmp_str:
+            tmp_dir = Path(tmp_str)
+            zip_path = tmp_dir / "release.zip"
+            request = urllib.request.Request(
+                download_url,
+                headers={"User-Agent": "joyuan-annotator-updater"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as resp, open(zip_path, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f)
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = zf.namelist()
+                for member in names:
+                    norm_m = member.replace("\\", "/")
+                    if norm_m.startswith("/") or ".." in norm_m.split("/"):
+                        return {"ok": False, "error": "更新包包含非法路径，已中止安装"}
+                if "joyuan-annotator/plugin.json" not in names or "joyuan-annotator/dist/server.mjs" not in names:
+                    return {"ok": False, "error": "更新包结构不完整，已中止安装"}
+                zf.extractall(tmp_dir)
+
+            src_pkg = tmp_dir / "joyuan-annotator"
+            for fname in ("plugin.json", "mcp_config.json"):
+                src_f = src_pkg / fname
+                if src_f.is_file():
+                    shutil.copy2(src_f, plugin_root / fname)
+            for dname in ("assets", "dist"):
+                src_d = src_pkg / dname
+                if src_d.is_dir():
+                    dst_d = plugin_root / dname
+                    shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
+                    pycache = dst_d / "__pycache__"
+                    if pycache.is_dir():
+                        shutil.rmtree(pycache, ignore_errors=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"在线更新失败: {exc}"}
+
+    _write_update_cache(
+        {
+            "checkedAt": time.time(),
+            "latestVersion": target_ver,
+            "releaseUrl": f"https://github.com/{GITHUB_REPO}/releases/tag/v{target_ver}" if target_ver else "",
+            "downloadUrl": download_url,
+            "releaseNotes": "",
+        }
+    )
+    return {
+        "ok": True,
+        "updatedTo": target_ver,
+        "pluginRoot": str(plugin_root),
+        "restartRequired": True,
+    }
+
+
 def main() -> int:
     raw = sys.stdin.read()
     try:
@@ -527,6 +717,10 @@ def main() -> int:
             res = cmd_pick_file(req)
         elif action == "export":
             res = cmd_export(req)
+        elif action == "check_update":
+            res = cmd_check_update(req)
+        elif action == "apply_update":
+            res = cmd_apply_update(req)
         else:
             res = {"ok": False, "error": f"未知 action: {action}"}
     except Exception as exc:

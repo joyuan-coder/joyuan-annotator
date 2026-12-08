@@ -56,6 +56,8 @@ const state = {
   lexFormat: "both", // "both" | "zh" | "en"
   lexTarget: "auto", // "auto" | "box" | "global"
   customLexicon: [],
+  updateInfo: null,
+  updating: false,
   busy: false,
   canMessage: false,
   canUpdateContext: false,
@@ -98,6 +100,14 @@ const lexFormatBtn = $("lexFormatBtn");
 const lexTargetBtn = $("lexTargetBtn");
 const lexTabs = $("lexTabs");
 const lexGrid = $("lexGrid");
+const btnUpdateBadge = $("btnUpdateBadge");
+const updatePopover = $("updatePopover");
+const updatePopTitle = $("updatePopTitle");
+const updatePopVer = $("updatePopVer");
+const updatePopNotes = $("updatePopNotes");
+const btnApplyUpdate = $("btnApplyUpdate");
+const btnCopyUpdateCmd = $("btnCopyUpdateCmd");
+const btnCloseUpdate = $("btnCloseUpdate");
 
 let toastTimer = null;
 function showToast(msg, tone = "info", duration = 3200) {
@@ -1160,6 +1170,107 @@ directPathInput.addEventListener("keydown", (e) => {
 btnSend.addEventListener("click", () => exportAndDispatch(false));
 btnCopy.addEventListener("click", () => exportAndDispatch(true));
 
+const ONLINE_UPGRADE_CMD = "irm https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.ps1 | iex";
+
+function renderUpdateUI() {
+  const info = state.updateInfo;
+  if (!btnUpdateBadge || !info || !info.hasUpdate) {
+    if (btnUpdateBadge) btnUpdateBadge.style.display = "none";
+    return;
+  }
+  btnUpdateBadge.textContent = `↑ 新版 v${info.latestVersion}`;
+  btnUpdateBadge.style.display = "inline-flex";
+  if (updatePopTitle) updatePopTitle.textContent = `发现新版本 v${info.latestVersion}`;
+  if (updatePopVer) updatePopVer.textContent = `当前 v${info.currentVersion} → 最新 v${info.latestVersion}（升级不覆盖本地配置）`;
+  if (updatePopNotes) {
+    updatePopNotes.textContent = info.releaseNotes || `前往发布页查看更新详情：${info.releaseUrl || ""}`;
+  }
+  if (btnApplyUpdate) {
+    btnApplyUpdate.style.display = info.downloadUrl ? "inline-flex" : "none";
+  }
+}
+
+async function checkForUpdates(force = false) {
+  try {
+    const res = await app.callServerTool({
+      name: "app_check_update",
+      arguments: { force },
+    });
+    const data = res?.structuredContent;
+    if (data?.ok && data?.hasUpdate) {
+      state.updateInfo = data;
+      renderUpdateUI();
+    }
+  } catch {
+    // silent fail
+  }
+}
+
+async function applyOneClickUpdate() {
+  const info = state.updateInfo;
+  if (!info?.downloadUrl || state.updating) return;
+  state.updating = true;
+  if (btnApplyUpdate) {
+    btnApplyUpdate.disabled = true;
+    btnApplyUpdate.textContent = "正在下载并更新...";
+  }
+  try {
+    const res = await app.callServerTool({
+      name: "app_apply_update",
+      arguments: {
+        downloadUrl: info.downloadUrl,
+        latestVersion: info.latestVersion || "",
+      },
+    });
+    const data = res?.structuredContent || {};
+    if (!data.ok) {
+      showToast(data.error || "一键更新失败，请复制升级命令手动更新", "error", 4500);
+      if (btnApplyUpdate) {
+        btnApplyUpdate.disabled = false;
+        btnApplyUpdate.textContent = "立即一键更新";
+      }
+      return;
+    }
+    if (btnApplyUpdate) {
+      btnApplyUpdate.textContent = "已更新，请重启 Antigravity";
+    }
+    if (btnUpdateBadge) btnUpdateBadge.style.display = "none";
+    showToast(`已成功升级到 v${data.updatedTo || info.latestVersion}（保留本地配置），重启 Antigravity 后生效`, "success", 5000);
+  } catch (err) {
+    showToast(`更新异常：${err?.message || err}`, "error", 4500);
+    if (btnApplyUpdate) {
+      btnApplyUpdate.disabled = false;
+      btnApplyUpdate.textContent = "立即一键更新";
+    }
+  } finally {
+    state.updating = false;
+  }
+}
+
+if (btnUpdateBadge) {
+  btnUpdateBadge.addEventListener("click", () => {
+    if (updatePopover) updatePopover.classList.toggle("open");
+  });
+}
+if (btnCloseUpdate) {
+  btnCloseUpdate.addEventListener("click", () => {
+    if (updatePopover) updatePopover.classList.remove("open");
+  });
+}
+if (btnApplyUpdate) {
+  btnApplyUpdate.addEventListener("click", () => applyOneClickUpdate());
+}
+if (btnCopyUpdateCmd) {
+  btnCopyUpdateCmd.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(ONLINE_UPGRADE_CMD);
+      showToast("已复制在线升级命令到剪贴板", "success", 2500);
+    } catch {
+      showToast(`请手动复制：${ONLINE_UPGRADE_CMD}`, "info", 4500);
+    }
+  });
+}
+
 function setLexiconOpen(open, focusSearch = false) {
   state.lexiconOpen = Boolean(open);
   if (lexiconPanel) lexiconPanel.classList.toggle("open", state.lexiconOpen);
@@ -1203,7 +1314,7 @@ if (lexTargetBtn) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.1.2" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "1.2.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
@@ -1259,6 +1370,7 @@ async function boot() {
         }
       })
       .catch(() => {});
+    checkForUpdates(false);
     if (!state.imagePath) {
       loadRecentImages();
     }

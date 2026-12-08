@@ -26,7 +26,10 @@ const gen = spawnSync(
 );
 assert.equal(gen.status, 0, `Failed to create synthetic test image: ${gen.stderr || gen.stdout}`);
 
-const proc = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"] });
+const proc = spawn(process.execPath, [serverPath], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: { ...process.env, JOYUAN_ANNOTATOR_NO_UPDATE_CHECK: "1" },
+});
 proc.stderr.on("data", (d) => process.stderr.write("[SERVER STDERR] " + d.toString()));
 
 let buf = "";
@@ -75,6 +78,8 @@ try {
   const toolNames = tools.result?.tools?.map((t) => t.name) || [];
   assert.ok(toolNames.includes("open_annotator"), "missing open_annotator tool");
   assert.ok(toolNames.includes("app_get_lexicon"), "missing app_get_lexicon tool");
+  assert.ok(toolNames.includes("app_check_update"), "missing app_check_update tool");
+  assert.ok(toolNames.includes("app_apply_update"), "missing app_apply_update tool");
   assert.ok(toolNames.includes("app_export_annotations"), "missing app_export_annotations tool");
   console.log("2. TOOLS:", toolNames);
 
@@ -83,6 +88,8 @@ try {
   assert.equal(c0?.mimeType, "text/html;profile=mcp-app");
   assert.ok(c0?.text?.length > 1000, "app.html resource looks too small");
   assert.ok(c0?.text?.includes("lexiconPanel"), "app.html missing lexiconPanel UI");
+  assert.ok(c0?.text?.includes("btnUpdateBadge"), "app.html missing btnUpdateBadge UI");
+  assert.ok(c0?.text?.includes("updatePopover"), "app.html missing updatePopover UI");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -90,6 +97,18 @@ try {
   assert.equal(lexData?.ok, true, "app_get_lexicon failed");
   assert.ok(Array.isArray(lexData?.customLexicon), "customLexicon should be an array");
   console.log("3b. LEXICON:", { ok: lexData.ok, customCount: lexData.customLexicon.length });
+
+  const chkRes = await rpc("tools/call", { name: "app_check_update", arguments: {} });
+  const chkData = chkRes.result?.structuredContent;
+  assert.equal(chkData?.ok, true, "app_check_update failed");
+  assert.equal(chkData?.disabled, true, "expected update check disabled under JOYUAN_ANNOTATOR_NO_UPDATE_CHECK=1");
+
+  const badUpdRes = await rpc("tools/call", {
+    name: "app_apply_update",
+    arguments: { downloadUrl: "https://evil.example.com/fake.zip", latestVersion: "9.9.9" },
+  });
+  assert.equal(badUpdRes.result?.structuredContent?.ok, false, "expected untrusted downloadUrl to be rejected");
+  console.log("3c. UPDATE_GUARD:", { disabledCheck: chkData.disabled, rejectedUntrusted: true });
 
   const openRes = await rpc("tools/call", { name: "open_annotator", arguments: { imagePath: testImg } });
   assert.equal(openRes.result?.structuredContent?.imagePath, testImg);

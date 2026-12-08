@@ -148,9 +148,22 @@ function getCustomLexicon() {
   return out;
 }
 
+function getCurrentPluginVersion() {
+  try {
+    const manifestPath = path.resolve(__dirname, "..", "plugin.json");
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (parsed?.version) return String(parsed.version);
+    }
+  } catch {
+    // ignore
+  }
+  return "1.1.2";
+}
+
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "1.1.2",
+  version: "1.2.0",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
@@ -370,6 +383,65 @@ server.registerTool(
     return {
       content: [{ type: "text", text: `Loaded ${customLexicon.length} custom lexicon items` }],
       structuredContent: { ok: true, customLexicon },
+    };
+  }
+);
+
+// 3e. App-only tool: silent GitHub release update check & one-click updater
+server.registerTool(
+  "app_check_update",
+  {
+    title: "Check Plugin Update",
+    description: "App-only: silently check GitHub Releases for a newer plugin version (24h cached).",
+    inputSchema: {
+      force: z.boolean().optional(),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ force }) => {
+    const res = await runHelper({
+      action: "check_update",
+      currentVersion: getCurrentPluginVersion(),
+      force: Boolean(force),
+    });
+    return {
+      content: [{ type: "text", text: res.hasUpdate ? `Update available: v${res.latestVersion}` : "Up to date" }],
+      structuredContent: res,
+      isError: !res.ok,
+    };
+  }
+);
+
+server.registerTool(
+  "app_apply_update",
+  {
+    title: "Apply Plugin Update",
+    description: "App-only: download official GitHub release archive and update plugin bundle without touching user config.",
+    inputSchema: {
+      downloadUrl: z.string(),
+      latestVersion: z.string().optional(),
+    },
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ downloadUrl, latestVersion }) => {
+    const res = await runHelper({
+      action: "apply_update",
+      downloadUrl,
+      latestVersion: latestVersion || "",
+      pluginRoot: path.resolve(__dirname, ".."),
+    });
+    return {
+      content: [{ type: "text", text: res.ok ? `Updated to v${res.updatedTo}` : res.error || "Update failed" }],
+      structuredContent: res,
+      isError: !res.ok,
     };
   }
 );
