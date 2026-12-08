@@ -55,7 +55,7 @@ fs.copyFileSync(path.join(__dirname, "src", "image_helper.py"), path.join(distDi
 // 4. Write plugin.json, mcp_config.json, and crisp SVG logo
 const pluginJson = {
   name: "joyuan-annotator",
-  version: "1.1.1",
+  version: "1.1.2",
   description: "JOYUAN 建筑与室内局部框选改图画板（Antigravity 原生侧边栏 MCP App：半透明编号方框标注 + 旁注修改要求 + 一键发回对话触发改图与原片回贴）",
   logo: "assets/logo.svg",
 };

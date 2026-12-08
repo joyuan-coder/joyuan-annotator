@@ -372,8 +372,8 @@ function renderBoxList(focusUid = null) {
   if (state.boxes.length === 0) {
     boxList.innerHTML = `
       <div class="empty-boxes">
-        <div class="empty-boxes-title">在左侧图片上按住鼠标左键拖拽</div>
-        <div class="empty-boxes-sub">即可画出半透明编号方框（1、2、3…），随后在这里填写每处修改要求</div>
+        <div class="empty-boxes-title">在图片画布上按住左键拖拽框选</div>
+        <div class="empty-boxes-sub">画出半透明编号框（1、2、3…）后在此写修改要求，支持滚轮缩放与空格平移</div>
       </div>
     `;
     return;
@@ -1203,7 +1203,7 @@ if (lexTargetBtn) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.1.1" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "1.1.2" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;

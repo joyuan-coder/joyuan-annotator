@@ -189,8 +189,8 @@
 
     /* Right / Bottom Panel */
     .side-panel {
-      width: 330px;
-      max-width: 44%;
+      width: clamp(300px, 34%, 360px);
+      max-width: 46%;
       min-height: 0;
       display: flex;
       flex-direction: column;
@@ -201,10 +201,24 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+      flex-wrap: nowrap;
       padding: 8px 12px;
       border-bottom: 1px solid var(--color-border-primary, rgba(255,255,255,0.08));
       font-weight: 600;
       font-size: 12px;
+      flex-shrink: 0;
+    }
+    .panel-head-title {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .panel-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       flex-shrink: 0;
     }
     .box-list {
@@ -348,6 +362,7 @@
     .opt-row {
       display: flex;
       align-items: center;
+      flex-wrap: nowrap;
       gap: 6px;
     }
     .opt-row label {
@@ -356,6 +371,7 @@
       white-space: nowrap;
     }
     .select-input {
+      min-width: 0;
       padding: 4px 6px;
       resize: none;
     }
@@ -556,8 +572,12 @@
     }
     .lexicon-toolbar .text-input {
       flex: 1;
+      min-width: 0;
       padding: 4px 7px;
       font-size: 11px;
+    }
+    .lexicon-toolbar .tb-btn {
+      flex-shrink: 0;
     }
     .lexicon-tabs {
       display: flex;
@@ -696,8 +716,8 @@
 
       <aside class="side-panel">
         <div class="panel-head">
-          <span>框选修改清单（滚轮缩放 · 空格拖拽）</span>
-          <div style="display:flex;align-items:center;gap:6px">
+          <span class="panel-head-title" title="滚轮缩放 · 按住空格拖拽平移">框选修改清单</span>
+          <div class="panel-head-actions">
             <button id="btnLexicon" type="button" class="tb-btn lexicon-trigger" title="展开/收起建筑与室内实拍提示词词库">✨ 词库助手 ▾</button>
             <span class="pill"><span id="boxCount">0</span> 处</span>
           </div>
@@ -716,13 +736,13 @@
         <div id="boxList" class="box-list"></div>
 
         <div class="panel-footer">
-          <input id="globalNote" type="text" class="text-input" placeholder="整图补充要求（可选，例如：整体暖一点 / 保持4000K色温）" />
+          <input id="globalNote" type="text" class="text-input" placeholder="整图补充要求（可选，如：整体暖一点 / 4000K）" />
           <div class="opt-row">
             <label for="sizeTier">规格</label>
             <select id="sizeTier" class="select-input" style="flex:1">
-              <option value="1K" selected>1K 确认小图（默认推荐）</option>
-              <option value="2K">2K PPT 高清交付</option>
-              <option value="4K">4K 最终超清大图</option>
+              <option value="1K" selected>1K 确认小图</option>
+              <option value="2K">2K 高清交付</option>
+              <option value="4K">4K 超清大图</option>
             </select>
             <label for="stylePreset">质感</label>
             <select id="stylePreset" class="select-input" style="flex:1">

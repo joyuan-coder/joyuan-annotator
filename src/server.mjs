@@ -150,7 +150,7 @@ function getCustomLexicon() {
 
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "1.1.1",
+  version: "1.1.2",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
