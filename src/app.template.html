@@ -536,6 +536,82 @@
     .toast[data-tone="success"] { background: #15803d; }
     .toast[data-tone="error"]   { background: #b91c1c; }
     .toast[data-tone="warn"]    { background: #b45309; }
+
+    /* Prompt Lexicon Helper Drawer */
+    .lexicon-panel {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--color-border-primary, rgba(255,255,255,0.1));
+      background: var(--color-background-primary, #141518);
+      max-height: 245px;
+      flex-shrink: 0;
+    }
+    .lexicon-panel.open { display: flex; }
+    .lexicon-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .lexicon-toolbar .text-input {
+      flex: 1;
+      padding: 4px 7px;
+      font-size: 11px;
+    }
+    .lexicon-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .lexicon-tab {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.12));
+      background: transparent;
+      color: var(--color-text-secondary, #9ca3af);
+      border-radius: 999px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .lexicon-tab.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+    .lexicon-grid {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-content: flex-start;
+      gap: 5px;
+      padding-right: 2px;
+    }
+    .lex-chip {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.14));
+      background: var(--color-background-secondary, #1b1d22);
+      color: var(--color-text-primary, #f3f4f6);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      line-height: 1.35;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .lex-chip:hover {
+      border-color: #60a5fa;
+      background: rgba(59, 130, 246, 0.14);
+    }
+    .lex-empty {
+      font-size: 11px;
+      color: var(--color-text-secondary, #9ca3af);
+      padding: 8px 2px;
+    }
   </style>
 </head>
 <body>
@@ -582,7 +658,20 @@
       <aside class="side-panel">
         <div class="panel-head">
           <span>框选修改清单（滚轮缩放 · 空格拖拽）</span>
-          <span class="pill"><span id="boxCount">0</span> 处</span>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button id="btnLexicon" type="button" class="tb-btn" style="padding:2px 8px;font-size:11px" title="展开/收起建筑与室内实拍提示词词库">词库</button>
+            <span class="pill"><span id="boxCount">0</span> 处</span>
+          </div>
+        </div>
+
+        <div id="lexiconPanel" class="lexicon-panel">
+          <div class="lexicon-toolbar">
+            <input id="lexSearch" type="text" class="text-input" placeholder="搜材质/灯光/改图指令（中英均可）" />
+            <button id="lexFormatBtn" type="button" class="tb-btn" style="padding:3px 7px;font-size:11px" title="切换填入格式：中英双语 / 仅中文 / 仅英文">中英</button>
+            <button id="lexTargetBtn" type="button" class="tb-btn" style="padding:3px 7px;font-size:11px" title="切换填入目标：自动(当前框优先) / 仅整图说明">→当前框</button>
+          </div>
+          <div id="lexTabs" class="lexicon-tabs"></div>
+          <div id="lexGrid" class="lexicon-grid"></div>
         </div>
 
         <div id="boxList" class="box-list"></div>

@@ -6,6 +6,7 @@
 
 - **原生侧边栏交互（MCP App）**：无需切出编辑器，直接作为侧边栏画板运行，并支持通过 `@modelcontextprotocol/ext-apps` 将结构化改图指令一键发回对话。
 - **半透明彩色编号框选**：支持多区域拖拽标注、调整、删除、预设快捷标签与整图补充说明，导出时自动按原图分辨率精确换算归一化与像素坐标（`orig_rect` / `orig_px`）。
+- **内置建筑/室内实拍词库助手**：侧边栏集成 6 大分类（石材墙地、木作金属玻璃、灯光时段、软装绿植、局部改图模板、镜头收口）40+ 中英双语词条，支持实时搜索、中英/中文/英文格式切换及一键填入选中框或整图说明，并可通过 `config.json` 扩展团队专用词库。
 - **轻量高速图库浏览**：
   - 单层 `os.scandir` 目录扫描，浏览本地或共享网络目录不卡顿。
   - 支持调用系统原生置顶选图弹窗（`tkinter.filedialog` + HiDPI 适配）。
@@ -63,7 +64,14 @@
     "D:\\Renderings\\ledger\\monthly_usage.json"
   ],
   "promptEngine": "My Image Studio",
-  "compositeCmd": "`my_composite.py`"
+  "compositeCmd": "`my_composite.py`",
+  "customLexicon": [
+    {
+      "label": "公司高频专用材质",
+      "en": "honed matte warm travertine with 10mm recessed bronze shadow gap",
+      "tag": "换材质"
+    }
+  ]
 }
 ```
 

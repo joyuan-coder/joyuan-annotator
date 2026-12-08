@@ -128,9 +128,29 @@ function defaultProjectDir() {
   return process.cwd();
 }
 
+function getCustomLexicon() {
+  const raw = loadLocalConfig().customLexicon;
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  raw.forEach((item, idx) => {
+    if (!item || typeof item !== "object") return;
+    const label = String(item.label || "").trim();
+    const en = String(item.en || "").trim();
+    if (!label && !en) return;
+    out.push({
+      id: String(item.id || `custom-${idx + 1}`),
+      category: String(item.category || "custom").trim() || "custom",
+      label: label || en,
+      en: en || label,
+      tag: String(item.tag || "").trim(),
+    });
+  });
+  return out;
+}
+
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "1.0.0",
+  version: "1.1.0",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
@@ -213,6 +233,7 @@ server.registerTool(
       baseImagePath,
       projectDir,
       recentImages,
+      customLexicon: getCustomLexicon(),
       title: (args.title || "").trim() || (imagePath ? path.basename(imagePath) : "JOYUAN 局部改图画板"),
     };
 
@@ -327,6 +348,28 @@ server.registerTool(
       content: [{ type: "text", text: res.path || "cancelled" }],
       structuredContent: res,
       isError: !res.ok,
+    };
+  }
+);
+
+// 3d. App-only tool: load optional custom prompt lexicon entries from local config
+server.registerTool(
+  "app_get_lexicon",
+  {
+    title: "Get Custom Prompt Lexicon",
+    description: "App-only: load optional user-configured prompt lexicon entries from local config.",
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async () => {
+    const customLexicon = getCustomLexicon();
+    return {
+      content: [{ type: "text", text: `Loaded ${customLexicon.length} custom lexicon items` }],
+      structuredContent: { ok: true, customLexicon },
     };
   }
 );

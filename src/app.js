@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
+import { LEXICON_CATEGORIES, BUILTIN_LEXICON } from "./prompt_lexicon.mjs";
 
 const BOX_COLORS = [
   { hex: "#ef4444", fill: "rgba(239, 68, 68, 0.16)", activeFill: "rgba(239, 68, 68, 0.25)" },
@@ -49,6 +50,12 @@ const state = {
   recentImages: [],
   browseFolders: [],
   browseImages: [],
+  lexiconOpen: false,
+  lexCategory: "all",
+  lexQuery: "",
+  lexFormat: "both", // "both" | "zh" | "en"
+  lexTarget: "auto", // "auto" | "box" | "global"
+  customLexicon: [],
   busy: false,
   canMessage: false,
   canUpdateContext: false,
@@ -84,6 +91,13 @@ const sizeTierSelect = $("sizeTier");
 const stylePresetSelect = $("stylePreset");
 const restoreCheck = $("restoreComposite");
 const toastEl = $("toast");
+const btnLexicon = $("btnLexicon");
+const lexiconPanel = $("lexiconPanel");
+const lexSearchInput = $("lexSearch");
+const lexFormatBtn = $("lexFormatBtn");
+const lexTargetBtn = $("lexTargetBtn");
+const lexTabs = $("lexTabs");
+const lexGrid = $("lexGrid");
 
 let toastTimer = null;
 function showToast(msg, tone = "info", duration = 3200) {
@@ -449,7 +463,106 @@ function deleteBox(uid) {
     state.selectedUid = state.boxes.length ? state.boxes[state.boxes.length - 1].uid : null;
   }
   renderBoxList();
+  renderLexiconHeader();
   draw();
+}
+
+function getAllLexiconItems() {
+  return [...(Array.isArray(state.customLexicon) ? state.customLexicon : []), ...BUILTIN_LEXICON];
+}
+
+function renderLexiconHeader() {
+  if (!lexFormatBtn || !lexTargetBtn) return;
+  const fmtLabels = { both: "中英", zh: "中文", en: "英文" };
+  lexFormatBtn.textContent = fmtLabels[state.lexFormat] || "中英";
+  const hasBox = state.boxes.some((b) => b.uid === state.selectedUid) || state.boxes.length > 0;
+  if (state.lexTarget === "global" || (state.lexTarget === "auto" && !hasBox)) {
+    lexTargetBtn.textContent = "→整图";
+  } else {
+    lexTargetBtn.textContent = "→当前框";
+  }
+}
+
+function formatLexiconSnippet(item) {
+  if (state.lexFormat === "zh") return item.label || item.en;
+  if (state.lexFormat === "en") return item.en || item.label;
+  if (item.label && item.en && item.label !== item.en) {
+    return `${item.label}（${item.en}）`;
+  }
+  return item.label || item.en;
+}
+
+function insertLexiconItem(item) {
+  const snippet = formatLexiconSnippet(item);
+  let targetBox = state.boxes.find((b) => b.uid === state.selectedUid) || null;
+  if (!targetBox && state.lexTarget !== "global" && state.boxes.length > 0) {
+    targetBox = state.boxes[state.boxes.length - 1];
+    state.selectedUid = targetBox.uid;
+  }
+
+  if (targetBox && state.lexTarget !== "global") {
+    const prev = (targetBox.instruction || "").trim();
+    targetBox.instruction = prev ? `${prev}；${snippet}` : snippet;
+    if (!targetBox.tag && item.tag) {
+      targetBox.tag = item.tag;
+    }
+    const idx = state.boxes.indexOf(targetBox) + 1;
+    renderBoxList();
+    draw();
+    showToast(`已填入区域 ${idx}：${item.label}`, "success", 1800);
+  } else {
+    const prev = (globalNoteInput.value || "").trim();
+    globalNoteInput.value = prev ? `${prev}；${snippet}` : snippet;
+    showToast(`已填入整图说明：${item.label}`, "success", 1800);
+  }
+}
+
+function renderLexicon() {
+  if (!lexTabs || !lexGrid) return;
+  renderLexiconHeader();
+  const items = getAllLexiconItems();
+  const hasCustom = items.some((x) => x.category === "custom");
+
+  lexTabs.innerHTML = "";
+  LEXICON_CATEGORIES.forEach((cat) => {
+    if (cat.id === "custom" && !hasCustom) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `lexicon-tab${state.lexCategory === cat.id ? " active" : ""}`;
+    btn.textContent = cat.label;
+    btn.addEventListener("click", () => {
+      state.lexCategory = cat.id;
+      renderLexicon();
+    });
+    lexTabs.appendChild(btn);
+  });
+
+  const q = (state.lexQuery || "").trim().toLowerCase();
+  const filtered = items.filter((item) => {
+    if (state.lexCategory !== "all" && item.category !== state.lexCategory) return false;
+    if (!q) return true;
+    return (
+      (item.label || "").toLowerCase().includes(q) ||
+      (item.en || "").toLowerCase().includes(q) ||
+      (item.tag || "").toLowerCase().includes(q)
+    );
+  });
+
+  lexGrid.innerHTML = "";
+  if (filtered.length === 0) {
+    lexGrid.innerHTML = `<div class="lex-empty">未找到匹配的词条，换个关键词试试</div>`;
+    return;
+  }
+
+  filtered.forEach((item) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "lex-chip";
+    chip.textContent = item.label || item.en;
+    chip.title = `${item.label}\n${item.en}\n点击填入${state.lexTarget === "global" ? "整图说明" : "当前选中框/整图"}`;
+    chip.addEventListener("click", () => insertLexiconItem(item));
+    lexGrid.appendChild(chip);
+  });
 }
 
 function setTool(tool) {
@@ -920,6 +1033,7 @@ canvas.addEventListener("pointerup", (e) => {
       state.boxes.push({ uid, x1, y1, x2, y2, tag: "", instruction: "" });
       state.selectedUid = uid;
       renderBoxList(uid);
+      renderLexiconHeader();
     }
   } else if (state.dragMode === "move" || state.dragMode === "resize") {
     renderBoxList();
@@ -1032,13 +1146,47 @@ directPathInput.addEventListener("keydown", (e) => {
 btnSend.addEventListener("click", () => exportAndDispatch(false));
 btnCopy.addEventListener("click", () => exportAndDispatch(true));
 
+if (btnLexicon) {
+  btnLexicon.addEventListener("click", () => {
+    state.lexiconOpen = !state.lexiconOpen;
+    lexiconPanel.classList.toggle("open", state.lexiconOpen);
+    btnLexicon.classList.toggle("active", state.lexiconOpen);
+    if (state.lexiconOpen) {
+      renderLexicon();
+    }
+  });
+}
+if (lexSearchInput) {
+  lexSearchInput.addEventListener("input", () => {
+    state.lexQuery = lexSearchInput.value;
+    renderLexicon();
+  });
+}
+if (lexFormatBtn) {
+  lexFormatBtn.addEventListener("click", () => {
+    const order = ["both", "zh", "en"];
+    state.lexFormat = order[(order.indexOf(state.lexFormat) + 1) % order.length];
+    renderLexiconHeader();
+  });
+}
+if (lexTargetBtn) {
+  lexTargetBtn.addEventListener("click", () => {
+    state.lexTarget = state.lexTarget === "global" ? "auto" : "global";
+    renderLexiconHeader();
+  });
+}
+
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.0.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "1.1.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
+  if (Array.isArray(structured.customLexicon)) {
+    state.customLexicon = structured.customLexicon;
+    if (state.lexiconOpen) renderLexicon();
+  }
   if (structured.projectDir) {
     state.projectDir = structured.projectDir;
     dirInput.value = structured.projectDir;
@@ -1076,7 +1224,17 @@ async function boot() {
     if (hctx?.theme) applyDocumentTheme(hctx.theme);
     if (hctx?.styles?.variables) applyHostStyleVariables(hctx.styles.variables);
     updateCapabilitiesUI();
-    // Preload recent generated images immediately so empty state is ready on first open
+    // Preload recent generated images and optional custom lexicon on first open
+    app
+      .callServerTool({ name: "app_get_lexicon", arguments: {} })
+      .then((res) => {
+        const list = res?.structuredContent?.customLexicon;
+        if (Array.isArray(list) && list.length) {
+          state.customLexicon = list;
+          if (state.lexiconOpen) renderLexicon();
+        }
+      })
+      .catch(() => {});
     if (!state.imagePath) {
       loadRecentImages();
     }
@@ -1085,6 +1243,7 @@ async function boot() {
   }
   resizeCanvas();
   renderBoxList();
+  renderLexicon();
 }
 
 boot();

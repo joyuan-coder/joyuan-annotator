@@ -74,6 +74,7 @@ try {
   const tools = await rpc("tools/list");
   const toolNames = tools.result?.tools?.map((t) => t.name) || [];
   assert.ok(toolNames.includes("open_annotator"), "missing open_annotator tool");
+  assert.ok(toolNames.includes("app_get_lexicon"), "missing app_get_lexicon tool");
   assert.ok(toolNames.includes("app_export_annotations"), "missing app_export_annotations tool");
   console.log("2. TOOLS:", toolNames);
 
@@ -81,7 +82,14 @@ try {
   const c0 = resRead.result?.contents?.[0];
   assert.equal(c0?.mimeType, "text/html;profile=mcp-app");
   assert.ok(c0?.text?.length > 1000, "app.html resource looks too small");
+  assert.ok(c0?.text?.includes("lexiconPanel"), "app.html missing lexiconPanel UI");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
+
+  const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
+  const lexData = lexRes.result?.structuredContent;
+  assert.equal(lexData?.ok, true, "app_get_lexicon failed");
+  assert.ok(Array.isArray(lexData?.customLexicon), "customLexicon should be an array");
+  console.log("3b. LEXICON:", { ok: lexData.ok, customCount: lexData.customLexicon.length });
 
   const openRes = await rpc("tools/call", { name: "open_annotator", arguments: { imagePath: testImg } });
   assert.equal(openRes.result?.structuredContent?.imagePath, testImg);
