@@ -1,0 +1,84 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v1.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          python -m pip install --upgrade pip pillow
+
+      - name: Build self-contained plugin bundle
+        run: |
+          node build.mjs "$PWD/release-pkg/joyuan-annotator"
+          rm -rf "$PWD/release-pkg/joyuan-annotator/dist/__pycache__"
+
+      - name: Run E2E smoke tests
+        env:
+          JOYUAN_SERVER_PATH: ${{ github.workspace }}/release-pkg/joyuan-annotator/dist/server.mjs
+        run: npm test
+
+      - name: Package release archive & notes
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          ZIP_NAME="joyuan-annotator-${TAG}.zip"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          (cd release-pkg && zip -r "../${ZIP_NAME}" joyuan-annotator)
+          cat > release_notes.md <<'EOF'
+          ## 安装方法（开箱即用，无需 Node.js）
+
+          1. 下载下方附件 `joyuan-annotator-*.zip` 并解压到本机插件目录：
+             - **Windows**：`%USERPROFILE%\.gemini\config\plugins\joyuan-annotator`
+             - **macOS / Linux**：`~/.gemini/config/plugins/joyuan-annotator`
+          2. 确保本机 Python 3.9+ 已安装 Pillow：`pip install pillow`
+          3. 重启 Antigravity 即可在侧边栏看到 **JOYUAN 改图画板**。
+
+          ---
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ZIP_NAME}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${ZIP_NAME}" \
+              --title "JOYUAN Annotator ${RELEASE_TAG}" \
+              --notes-file release_notes.md \
+              --generate-notes
+          fi

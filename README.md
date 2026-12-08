@@ -20,6 +20,16 @@
 
 ## 快速开始
 
+### 方式一：直接下载成品安装包（推荐，无需 Node.js）
+
+1. 前往仓库右侧 [**Releases**](https://github.com/joyuan-coder/joyuan-annotator/releases) 页面，下载最新版本的 `joyuan-annotator-v*.zip`。
+2. 解压到 Antigravity 插件目录：
+   - **Windows**：`%USERPROFILE%\.gemini\config\plugins\joyuan-annotator`
+   - **macOS / Linux**：`~/.gemini/config/plugins/joyuan-annotator`
+3. 确保本机 Python 3.9+ 已安装 Pillow（`pip install pillow`），重启 Antigravity 即可使用。
+
+### 方式二：从源码构建（二次开发）
+
 1. 克隆仓库并安装构建依赖：
    ```bash
    git clone https://github.com/joyuan-coder/joyuan-annotator.git
