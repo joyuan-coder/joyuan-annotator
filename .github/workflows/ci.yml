@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          python -m pip install --upgrade pip pillow
+
+      - name: Build & verify plugin bundle
+        run: node build.mjs "$PWD/ci-pkg/joyuan-annotator"
+
+      - name: Run E2E smoke tests
+        env:
+          JOYUAN_SERVER_PATH: ${{ github.workspace }}/ci-pkg/joyuan-annotator/dist/server.mjs
+        run: npm test
