@@ -44,6 +44,11 @@ const state = {
   idMapDataCache: null,
   idMapOpacity: 0.48,
   wandSource: "image", // "image" | "idmap"
+  wandDirectAllowed: false,
+
+  engineMode: "banana3", // "banana3" | "standard"
+  engineUserOverride: false,
+  engineStatus: null,
 
   taskMode: "edit", // "edit" | "cutout" | "split" | "segment"
   splitLayers: ["建筑墙顶", "地面", "软装家具", "绿植配景"],
@@ -136,6 +141,25 @@ const btnClearIdMap = $("btnClearIdMap");
 const modeBar = $("modeBar");
 const modeExtraPanel = $("modeExtraPanel");
 const restoreCompositeRow = $("restoreCompositeRow");
+
+const wandGuideCard = $("wandGuideCard");
+const btnGuideImportIdMap = $("btnGuideImportIdMap");
+const btnGuideGenIdMap = $("btnGuideGenIdMap");
+const btnGuideDirectWand = $("btnGuideDirectWand");
+
+const btnEngineBadge = $("btnEngineBadge");
+const engineMiniHint = $("engineMiniHint");
+const enginePopover = $("enginePopover");
+const btnCloseEngine = $("btnCloseEngine");
+const engineMetaSummary = $("engineMetaSummary");
+const engineDetectHint = $("engineDetectHint");
+const btnModeBanana3 = $("btnModeBanana3");
+const btnModeStandard = $("btnModeStandard");
+const engineApiWarn = $("engineApiWarn");
+const btnEngineAuto = $("btnEngineAuto");
+const thinkingWrap = $("thinkingWrap");
+const versionBadge = $("versionBadge");
+const btnCheckUpdateNow = $("btnCheckUpdateNow");
 
 const btnCompare = $("btnCompare");
 const btnUndo = $("btnUndo");
@@ -411,8 +435,84 @@ function renderModeUI() {
   updateSendButtonLabel();
 }
 
+function applyEngineModeUI() {
+  const isB3 = state.engineMode === "banana3";
+  const pluginVer = state.engineStatus?.pluginVersion || "2.0.0";
+  const modelLabel = state.engineStatus?.engineModelLabel || "gemini-nano-banana-3";
+  const customName = state.engineStatus?.promptEngineName || "";
+
+  if (versionBadge) {
+    versionBadge.textContent = `v${pluginVer}`;
+    versionBadge.title = `当前插件版本：v${pluginVer}`;
+  }
+  if (btnEngineBadge) {
+    btnEngineBadge.textContent = isB3 ? "🍌 Nano Banana 3 ▾" : "⚙ 通用/内置引擎 ▾";
+    btnEngineBadge.classList.toggle("standard", !isB3);
+  }
+  if (engineMiniHint) {
+    const label = isB3 ? (customName ? `${modelLabel} · ${customName}` : modelLabel) : "兼容内置生图 / Codex";
+    engineMiniHint.textContent = label;
+    engineMiniHint.title = label;
+  }
+  if (engineMetaSummary) {
+    const engDesc = isB3
+      ? `Nano Banana 3（${modelLabel}${customName ? " / " + customName : ""}）`
+      : "通用 / 内置生图引擎（兼容 Codex 等 Agent）";
+    engineMetaSummary.textContent = `插件 v${pluginVer} ｜ 生图引擎：${engDesc}`;
+  }
+  if (thinkingWrap) {
+    thinkingWrap.style.display = isB3 ? "inline-flex" : "none";
+  }
+  const opt8k = sizeTierSelect?.querySelector('option[value="8K"]');
+  if (opt8k) {
+    opt8k.disabled = !isB3;
+    opt8k.hidden = !isB3;
+    if (!isB3 && sizeTierSelect.value === "8K") {
+      sizeTierSelect.value = "2K";
+    }
+  }
+  if (modeBar) {
+    modeBar.querySelectorAll(".mode-btn").forEach((btn) => {
+      const m = btn.dataset.mode;
+      const locked = !isB3 && m !== "edit";
+      btn.classList.toggle("locked", locked);
+      if (locked) {
+        btn.title = "此模式专为 Nano Banana 3 深度优化，点击可查看/切换至 Banana 3 模式";
+      }
+    });
+  }
+  if (!isB3 && state.taskMode !== "edit") {
+    state.taskMode = "edit";
+  }
+  if (btnModeBanana3) btnModeBanana3.classList.toggle("active", isB3);
+  if (btnModeStandard) btnModeStandard.classList.toggle("active", !isB3);
+  if (engineDetectHint && state.engineStatus?.reason) {
+    engineDetectHint.textContent = state.engineStatus.reason;
+  }
+  if (engineApiWarn && state.engineStatus) {
+    const missingApi = !state.engineStatus.hasGeminiApiKey && !state.engineStatus.hasCustomPromptEngine;
+    engineApiWarn.classList.toggle("open", isB3 && missingApi);
+  }
+  renderModeUI();
+  updateSendButtonLabel();
+}
+
+function applyDetectedEngineStatus(status) {
+  if (!status || typeof status !== "object") return;
+  state.engineStatus = status;
+  if (!state.engineUserOverride && (status.recommendedMode === "banana3" || status.recommendedMode === "standard")) {
+    state.engineMode = status.recommendedMode;
+  }
+  applyEngineModeUI();
+}
+
 function setTaskMode(mode) {
   if (!["edit", "cutout", "split", "segment"].includes(mode)) return;
+  if (state.engineMode === "standard" && mode !== "edit") {
+    if (enginePopover) enginePopover.classList.add("open");
+    showToast("透明抠图 / 一键拆层 / AI通道图 专为 Nano Banana 3 优化，请在右上角确认切换引擎模式", "warn", 3400);
+    return;
+  }
   state.taskMode = mode;
   renderModeUI();
   maybeAutoRecommendThinking();
@@ -429,8 +529,17 @@ function updateSubToolbar() {
   };
   Object.values(groups).forEach((el) => el?.classList.remove("active"));
 
-  const showWandBecauseIdMap = Boolean(state.idMapImgEl) && state.tool === "wand";
-  const activeGroup = groups[state.tool] || (showWandBecauseIdMap ? subWand : null);
+  const needWandGuide = state.tool === "wand" && Boolean(state.imgEl) && !state.idMapImgEl && !state.wandDirectAllowed;
+  if (wandGuideCard) {
+    wandGuideCard.classList.toggle("open", needWandGuide);
+  }
+
+  const showWandControls = state.tool === "wand" && (Boolean(state.idMapImgEl) || state.wandDirectAllowed);
+  const activeGroup = needWandGuide
+    ? null
+    : groups[state.tool] && (state.tool !== "wand" || showWandControls)
+    ? groups[state.tool]
+    : null;
   subToolbar.classList.toggle("open", Boolean(activeGroup && state.imgEl));
   if (activeGroup) activeGroup.classList.add("active");
 
@@ -914,8 +1023,8 @@ function renderBoxList(focusUid = null) {
       state.taskMode === "segment"
         ? "当前为「生成通道图」模式，无需画框，点击下方蓝色按钮即可直接生成！"
         : state.taskMode === "split"
-        ? "可不画框直接整图拆层，或在左侧用框选/多边形标出需要重点单独拆出的物体。"
-        : "用顶部工具（框选 / 多边形 / 画笔 / 魔棒）标注区域后在此填写要求";
+        ? "可不画框直接整图拆层，或在画布上方选择框选/多边形标出重点物件。"
+        : "点击画布正上方工具栏（框选 / 多边形 / 画笔 / 魔棒 / 箭头）开始标注";
     boxList.innerHTML = `
       <div class="empty-boxes">
         <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : "在左侧图片上标注修改区域"}</div>
@@ -1257,6 +1366,7 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.idMapImgEl = null;
     state.idMapDataCache = null;
     state.wandSource = "image";
+    state.wandDirectAllowed = false;
     state.thinkingTouched = false;
     state.autoHighNotified = false;
     if (thinkingSelect) thinkingSelect.value = "auto";
@@ -1554,12 +1664,13 @@ async function exportAndDispatch(copyOnly = false) {
         imagePath: state.imagePath,
         baseImagePath: state.baseImagePath || undefined,
         idMapPath: state.idMapPath || undefined,
+        engineMode: state.engineMode,
         taskMode: state.taskMode,
         splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
         refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
         globalNote,
         sizeTier: sizeTierSelect.value,
-        thinkingLevel: effectiveThinking,
+        thinkingLevel: state.engineMode === "banana3" ? effectiveThinking : "auto",
         stylePreset: effectiveStyle,
         restoreComposite: state.taskMode === "edit" ? restoreCheck.checked : false,
         boxes: state.boxes.map((b) => ({
@@ -1649,6 +1760,16 @@ async function copyTextFallback(text) {
 }
 
 function handleMagicWandClick(nx, ny, addToExisting) {
+  if (!state.idMapImgEl && !state.wandDirectAllowed) {
+    if (wandGuideCard) {
+      wandGuideCard.classList.add("open");
+      wandGuideCard.classList.remove("shake");
+      void wandGuideCard.offsetWidth;
+      wandGuideCard.classList.add("shake");
+    }
+    showToast("建议先导入或生成材质通道图；如需直接点原图请点卡片右下「直接在原图试用魔棒」", "warn", 2800);
+    return;
+  }
   const useIdMap = state.wandSource === "idmap" && state.idMapDataCache;
   const imgData = useIdMap ? state.idMapDataCache : state.imgDataCache;
   if (!imgData) {
@@ -2223,6 +2344,11 @@ function renderUpdateUI() {
 }
 
 async function checkForUpdates(force = false) {
+  if (force && btnCheckUpdateNow) {
+    btnCheckUpdateNow.disabled = true;
+    btnCheckUpdateNow.classList.add("spinning");
+    showToast("正在检测 GitHub 最新版本...", "info", 1800);
+  }
   try {
     const res = await app.callServerTool({
       name: "app_check_update",
@@ -2232,9 +2358,28 @@ async function checkForUpdates(force = false) {
     if (data?.ok && data?.hasUpdate) {
       state.updateInfo = data;
       renderUpdateUI();
+      if (force) {
+        if (updatePopover) updatePopover.classList.add("open");
+        showToast(`发现新版本 v${data.latestVersion}，可在弹窗内一键升级！`, "success", 3200);
+      }
+    } else if (force) {
+      if (data?.disabled) {
+        showToast("已在本地 config.json 关闭更新检查", "info", 2400);
+      } else if (data?.checked) {
+        showToast(`✓ 当前已是最新版本 v${data.currentVersion || state.engineStatus?.pluginVersion || ""}`, "success", 2400);
+      } else {
+        showToast("检测更新失败，请确认网络可访问 GitHub 后重试", "warn", 2800);
+      }
     }
   } catch {
-    // silent fail
+    if (force) {
+      showToast("检测更新失败，请稍后重试", "warn", 2600);
+    }
+  } finally {
+    if (force && btnCheckUpdateNow) {
+      btnCheckUpdateNow.disabled = false;
+      btnCheckUpdateNow.classList.remove("spinning");
+    }
   }
 }
 
@@ -2343,13 +2488,80 @@ if (lexTargetBtn) {
   });
 }
 
+if (btnGuideImportIdMap) {
+  btnGuideImportIdMap.addEventListener("click", () => loadIdMapViaDialog());
+}
+if (btnGuideGenIdMap) {
+  btnGuideGenIdMap.addEventListener("click", () => {
+    if (state.engineMode !== "banana3") {
+      if (enginePopover) enginePopover.classList.add("open");
+      showToast("AI 生成材质通道图需使用 Nano Banana 3 模式，可在此一键切换（或点击导入 SU/Enscape 通道图）", "warn", 3500);
+      return;
+    }
+    state.wandDirectAllowed = true;
+    setTool("box");
+    setTaskMode("segment");
+    showToast("已切换到「材质通道」模式，点击右下角「发送到对话 · 生成通道图」即可生成！", "success", 3200);
+  });
+}
+if (btnGuideDirectWand) {
+  btnGuideDirectWand.addEventListener("click", () => {
+    state.wandDirectAllowed = true;
+    updateSubToolbar();
+    showToast("已解锁原图魔棒（可在顶部悬浮条调大容差 / 勾选全局同色）", "info", 2400);
+  });
+}
+
+if (btnEngineBadge) {
+  btnEngineBadge.addEventListener("click", () => {
+    if (enginePopover) enginePopover.classList.toggle("open");
+  });
+}
+if (btnCloseEngine) {
+  btnCloseEngine.addEventListener("click", () => {
+    if (enginePopover) enginePopover.classList.remove("open");
+  });
+}
+if (btnModeBanana3) {
+  btnModeBanana3.addEventListener("click", () => {
+    state.engineUserOverride = true;
+    state.engineMode = "banana3";
+    applyEngineModeUI();
+    showToast("已切至 Nano Banana 3 全功能模式", "success", 2200);
+  });
+}
+if (btnModeStandard) {
+  btnModeStandard.addEventListener("click", () => {
+    state.engineUserOverride = true;
+    state.engineMode = "standard";
+    applyEngineModeUI();
+    if (enginePopover) enginePopover.classList.remove("open");
+    showToast("已切至通用生图兼容模式（适配内置生图 / Codex）", "info", 2400);
+  });
+}
+if (btnEngineAuto) {
+  btnEngineAuto.addEventListener("click", () => {
+    state.engineUserOverride = false;
+    if (state.engineStatus) {
+      applyDetectedEngineStatus(state.engineStatus);
+      showToast(`已恢复自动检测：${state.engineMode === "banana3" ? "Nano Banana 3" : "通用兼容模式"}`, "info", 2200);
+    }
+  });
+}
+if (btnCheckUpdateNow) {
+  btnCheckUpdateNow.addEventListener("click", () => checkForUpdates(true));
+}
+
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "2.0.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.1.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
+  if (structured.engineStatus) {
+    applyDetectedEngineStatus(structured.engineStatus);
+  }
   if (Array.isArray(structured.customLexicon)) {
     state.customLexicon = structured.customLexicon;
     if (state.lexiconOpen) renderLexicon();
@@ -2392,6 +2604,14 @@ async function boot() {
     if (hctx?.styles?.variables) applyHostStyleVariables(hctx.styles.variables);
     updateCapabilitiesUI();
     app
+      .callServerTool({ name: "app_get_engine_status", arguments: {} })
+      .then((res) => {
+        if (res?.structuredContent?.ok) {
+          applyDetectedEngineStatus(res.structuredContent);
+        }
+      })
+      .catch(() => {});
+    app
       .callServerTool({ name: "app_get_lexicon", arguments: {} })
       .then((res) => {
         const list = res?.structuredContent?.customLexicon;
@@ -2409,7 +2629,7 @@ async function boot() {
     console.error("MCP App connect failed:", err);
   }
   resizeCanvas();
-  renderModeUI();
+  applyEngineModeUI();
   updateSubToolbar();
   renderBoxList();
   renderLexicon();

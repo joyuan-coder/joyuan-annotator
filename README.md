@@ -1,18 +1,22 @@
 # JOYUAN 改图画板（`joyuan-annotator`）
 
-> 📖 **第一次使用？** 请先查看 [**新手功能使用指南（USER_GUIDE.md）**](./docs/USER_GUIDE.md) — 30 秒看懂从选图、框选、词库选词、挂载参考图到一键出图的全流程。
+> 📖 **第一次使用？** 请先查看 [**新手功能使用指南（USER_GUIDE.md）**](./docs/USER_GUIDE.md) — 30 秒看懂 6 合一选区、通道图魔棒、词库选词到一键出图的全流程。
+>
+> 🍌 **引擎定位**：本插件专为 **Google Nano Banana 3（Gemini 图像模型 API）** 深度优化；同时内置 **自动降级的通用生图兼容模式**——即使未配置 Gemini API 或运行在内置生图工具、Codex 等多模态 Agent 中，也能开箱即用。
 
-一个面向 **Antigravity MCP Apps（SEP-1865）** 的原生侧边栏图像标注插件，专为建筑、室内效果图的局部改图工作流设计：支持在侧边栏画板中拖拽半透明编号方框、为每个区域填写修改要求、生成带标号指引图与原图精确像素坐标 JSON，并一键发回当前对话触发局部重绘与原片无损回贴。
+一个面向 **Antigravity MCP Apps（SEP-1865）** 的原生侧边栏图像标注插件，专为建筑、室内效果图的局部改图工作流设计：支持画布上方醒目 6 合一工具坞（框选、多边形、画笔、魔棒、箭头、平移）、自动生成与原图 1:1 等分辨率的黑白 `mask.png`、叠加 SU/Enscape 材质通道图大面换材，并一键发回当前对话触发局部重绘与原片无损回贴。
 
 ## 核心特性
 
+- **双引擎智能检测与版本显式标识**：
+  - 顶栏实时展示插件版本号与紧邻的一键检测更新图标，右侧引擎条明确展示当前处于 **Nano Banana 3 全功能模式** 还是 **通用/内置引擎兼容模式**（并可手动切换）。
+  - 自动检测系统 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 或本地自定义 `promptEngine`：有 API/引擎时自动启用 Banana 3 全特性（8K、思考深度、透明抠图、一键拆层、AI 材质通道生成、字体参考）；无 API 时自动输出通用自然语言指令，无缝兼容默认内置生图与 Codex 等 Agent。
 - **原生侧边栏交互（MCP App）**：无需切出编辑器，直接作为侧边栏画板运行，并支持通过 `@modelcontextprotocol/ext-apps` 将结构化改图指令一键发回对话。
-- **多形态精准蒙版（Native B&W Mask）**：除半透明彩色编号方框外，新增 **多边形套索、自由涂抹画笔、魔棒同色块选区**；导出时自动生成与原图 1:1 等分辨率的纯黑白 `mask.png`（白=改，黑=锁），既直接喂给 AI 做像素级遮罩编辑，也直接对接局部无损羽化回贴（`--mask`）。
-- **材质通道 ID 图叠加 + 魔棒大面换材**：支持载入 Enscape / SU Material ID 通道图或 AI 语义分割色块图半透明叠在画布上，配合「魔棒 + 全局同色」一键选中被柱子隔开的所有同材质墙面/地面。
+- **多形态精准蒙版（Native B&W Mask）**：除半透明彩色编号方框外，内置 **多边形套索、自由涂抹画笔、魔棒同色块选区**；导出时自动生成与原图 1:1 等分辨率的纯黑白 `mask.png`（白=改，黑=锁），既直接喂给 AI 做像素级遮罩编辑，也直接对接局部无损羽化回贴（`--mask`）。
+- **材质通道 ID 图引导 + 魔棒大面换材**：魔棒内置通道图前置引导卡，支持一键导入 Enscape / SU Material ID 通道图或由 AI 生成语义分割色块图半透明叠在画布上，配合「魔棒 + 全局同色」一键选中被柱子隔开的所有同材质墙面/地面。
 - **涂鸦移动箭头 + 精准 HEX 取色 + 字体参考图**：可从任意标注区域拉出移动箭头（迁移物品并补全原背景）；每区配备原生取色器 / 画布吸色 / `#RRGGBB` 输入；参考图支持切换「材质/软装」或「字体样式参考」。
-- **四大工作模式切换**：内置 **局部改图 / 透明 PNG 抠素材 / 一键拆对齐透明图层 / AI 生成 Color-ID 材质通道图**，一键复用原图视角与参数。
+- **四大工作模式切换**：内置 **局部改图 / 透明 PNG 抠素材 / 一键拆对齐透明图层 / AI 生成 Color-ID 材质通道图**（高阶透明/拆层/通道模式专为 Nano Banana 3 深度优化）。
 - **内置建筑/室内实拍词库助手**：侧边栏集成 6 大分类 45+ 中英双语词条，支持实时搜索、中英/中文/英文格式切换及一键填入选中区域或整图说明，并可通过 `config.json` 扩展团队专用词库。
-- **全面适配 Nano Banana 3 新特性**：支持 `--thinking` 深度思考推荐（`auto / high / medium / low / minimal`）、`1K / 2K / 4K / 8K` 分辨率档位护栏、自动按原图宽高比匹配 `--aspect`。
 - **轻量高速图库浏览**：
   - 单层 `os.scandir` 目录扫描，浏览本地或共享网络目录不卡顿。
   - 支持调用系统原生置顶选图弹窗（`tkinter.filedialog` + HiDPI 适配）。
@@ -95,6 +99,8 @@
     "D:\\Renderings\\ledger\\monthly_usage.json"
   ],
   "promptEngine": "My Image Studio",
+  "engineMode": "auto",
+  "engineModel": "gemini-nano-banana-3",
   "compositeCmd": "`my_composite.py`",
   "checkUpdates": true,
   "customLexicon": [
@@ -113,6 +119,8 @@
 - `JOYUAN_ANNOTATOR_DEFAULT_DIRS`：默认浏览目录列表（分号 `;` 或逗号 `,` 分隔）
 - `JOYUAN_ANNOTATOR_LEDGER_PATHS`：近期出图账本 JSON 路径列表（分号 `;` 或逗号 `,` 分隔）
 - `JOYUAN_ANNOTATOR_PROMPT_ENGINE`：导出提示词中的改图引擎名称
+- `JOYUAN_ANNOTATOR_ENGINE_MODE`：强制指定模式（`auto` / `banana3` / `standard`）
+- `JOYUAN_ANNOTATOR_ENGINE_MODEL`：界面显示与提示词使用的引擎模型版本号（默认 `gemini-nano-banana-3`）
 - `JOYUAN_ANNOTATOR_COMPOSITE_CMD`：开启“原片无损局部回贴”时提示的回贴命令
 - `JOYUAN_PYTHON`：指定运行 `image_helper.py` 的 Python 可执行文件路径
 

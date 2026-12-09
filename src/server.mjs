@@ -148,6 +148,60 @@ function getCustomLexicon() {
   return out;
 }
 
+function detectEngineStatus() {
+  const cfg = loadLocalConfig();
+  const hasGeminiApiKey = Boolean(
+    (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()
+  );
+  const promptEngineName = String(
+    process.env.JOYUAN_ANNOTATOR_PROMPT_ENGINE || cfg.promptEngine || ""
+  ).trim();
+  const hasCustomPromptEngine = Boolean(promptEngineName);
+  const rawCfgMode = String(
+    process.env.JOYUAN_ANNOTATOR_ENGINE_MODE || cfg.engineMode || "auto"
+  )
+    .trim()
+    .toLowerCase();
+  const configuredMode = ["auto", "banana3", "standard"].includes(rawCfgMode)
+    ? rawCfgMode
+    : "auto";
+  const recommendedMode =
+    configuredMode === "banana3" || configuredMode === "standard"
+      ? configuredMode
+      : hasGeminiApiKey || hasCustomPromptEngine
+      ? "banana3"
+      : "standard";
+
+  let reason = "";
+  if (configuredMode === "banana3") {
+    reason = "已按本地配置固定为 Nano Banana 3 完整模式";
+  } else if (configuredMode === "standard") {
+    reason = "已按本地配置固定为通用生图兼容模式";
+  } else if (hasCustomPromptEngine) {
+    reason = "已检测到本地配置了自定义生图引擎，自动启用 Nano Banana 3 全功能模式";
+  } else if (hasGeminiApiKey) {
+    reason = "已检测到本机配置了 Gemini API 环境变量，自动启用 Nano Banana 3 全功能模式";
+  } else {
+    reason = "未检测到 Gemini API 或自定义引擎，已默认切至通用生图兼容模式（兼容内置生图与 Codex 等 Agent）";
+  }
+
+  const engineModelLabel = String(
+    process.env.JOYUAN_ANNOTATOR_ENGINE_MODEL || cfg.engineModel || ""
+  ).trim() || "gemini-nano-banana-3";
+
+  return {
+    ok: true,
+    pluginVersion: getCurrentPluginVersion(),
+    recommendedMode,
+    configuredMode,
+    hasGeminiApiKey,
+    hasCustomPromptEngine,
+    promptEngineName,
+    engineModelLabel,
+    reason,
+  };
+}
+
 function getCurrentPluginVersion() {
   try {
     const manifestPath = path.resolve(__dirname, "..", "plugin.json");
@@ -158,12 +212,12 @@ function getCurrentPluginVersion() {
   } catch {
     // ignore
   }
-  return "1.3.0";
+  return "2.0.0";
 }
 
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "2.0.0",
+  version: "2.1.0",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
@@ -247,6 +301,7 @@ server.registerTool(
       projectDir,
       recentImages,
       customLexicon: getCustomLexicon(),
+      engineStatus: detectEngineStatus(),
       title: (args.title || "").trim() || (imagePath ? path.basename(imagePath) : "JOYUAN 局部改图画板"),
     };
 
@@ -387,6 +442,28 @@ server.registerTool(
   }
 );
 
+// 3d-2. App-only tool: auto-detect whether Gemini / Banana 3 API or custom engine is available
+server.registerTool(
+  "app_get_engine_status",
+  {
+    title: "Detect Image Engine Mode",
+    description: "App-only: detect whether Gemini/Banana 3 API or custom engine is configured to pick banana3 vs standard mode.",
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ["app"],
+      },
+    },
+  },
+  async () => {
+    const status = detectEngineStatus();
+    return {
+      content: [{ type: "text", text: `Engine mode: ${status.recommendedMode}` }],
+      structuredContent: status,
+    };
+  }
+);
+
 // 3e. App-only tool: silent GitHub release update check & one-click updater
 server.registerTool(
   "app_check_update",
@@ -457,6 +534,7 @@ server.registerTool(
       imagePath: z.string(),
       baseImagePath: z.string().optional(),
       idMapPath: z.string().optional(),
+      engineMode: z.enum(["banana3", "standard"]).optional(),
       taskMode: z.enum(["edit", "cutout", "split", "segment"]).optional(),
       splitLayers: z.array(z.string()).optional(),
       refImagePaths: z.array(z.string()).max(3).optional(),

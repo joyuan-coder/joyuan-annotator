@@ -464,6 +464,10 @@ def cmd_export(req: dict) -> dict:
     if id_map_path and not id_map_path.is_file():
         id_map_path = None
 
+    engine_mode = (req.get("engineMode") or "banana3").strip().lower()
+    if engine_mode not in ("banana3", "standard"):
+        engine_mode = "banana3"
+
     task_mode = (req.get("taskMode") or "edit").strip().lower()
     if task_mode not in ("edit", "cutout", "split", "segment"):
         task_mode = "edit"
@@ -757,6 +761,7 @@ def cmd_export(req: dict) -> dict:
 
     meta = {
         "created_at": datetime.now().isoformat(timespec="seconds"),
+        "engine_mode": engine_mode,
         "task_mode": task_mode,
         "split_layers": split_layers,
         "source_image": str(img_path.resolve()),
@@ -856,9 +861,14 @@ def cmd_export(req: dict) -> dict:
         lines.append("- 保存各独立透明图层 PNG 到同级 `AI\\` 目录（带 `_layer01` 等后缀，绝不覆盖原图）。")
 
     else:
-        lines.append(
-            f"请{engine_prefix}按我在改图画板里的标注局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
-        )
+        if engine_mode == "standard":
+            lines.append(
+                f"请使用当前可用的图像编辑 / 内置生图工具，按我在改图画板里的标注局部修改这张图（目标画幅保持约 `{aspect_ratio}`，参考规格：**`{size_tier}`**，质感偏好：`{style_preset}`）："
+            )
+        else:
+            lines.append(
+                f"请{engine_prefix}按我在改图画板里的标注局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+            )
         lines.append("")
         lines.append(f"- **干净待改原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
         if exported_boxes:
@@ -903,9 +913,13 @@ def cmd_export(req: dict) -> dict:
                     tx, ty = eb["arrow"]["orig_to"]
                     extras.append(f"【涂鸦箭头移动：将该区域物体沿图中箭头移至原图坐标 `({tx},{ty})` 附近，原位置用连续背景自然补全，并彻底擦除指引箭头】")
                 extra_txt = " ".join(extras)
-                coord_desc = f"`{shape_cn.get(eb['shape'], eb['shape'])}`，外接 `--rect {eb['orig_rect']}`"
-                if eb["orig_polygon"]:
-                    coord_desc += f"，顶点 `--polygon {eb['orig_polygon']}`"
+                if engine_mode == "standard":
+                    opx = eb["orig_px"]
+                    coord_desc = f"`{shape_cn.get(eb['shape'], eb['shape'])}`，原图位置范围 `x={opx['x1']}..{opx['x2']}, y={opx['y1']}..{opx['y2']}`"
+                else:
+                    coord_desc = f"`{shape_cn.get(eb['shape'], eb['shape'])}`，外接 `--rect {eb['orig_rect']}`"
+                    if eb["orig_polygon"]:
+                        coord_desc += f"，顶点 `--polygon {eb['orig_polygon']}`"
                 lines.append(f"- **区域 {eb['id']}**（{coord_desc}）：{tag_prefix}{inst}" + (f" {extra_txt}" if extra_txt else ""))
             lines.append("")
 
@@ -928,6 +942,7 @@ def cmd_export(req: dict) -> dict:
 
     return {
         "ok": True,
+        "engineMode": engine_mode,
         "taskMode": task_mode,
         "annotatedImagePath": str(ann_png.resolve()) if exported_boxes else "",
         "maskImagePath": mask_saved_path,

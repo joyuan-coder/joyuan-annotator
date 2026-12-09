@@ -80,6 +80,7 @@ try {
   const toolNames = tools.result?.tools?.map((t) => t.name) || [];
   assert.ok(toolNames.includes("open_annotator"), "missing open_annotator tool");
   assert.ok(toolNames.includes("app_get_lexicon"), "missing app_get_lexicon tool");
+  assert.ok(toolNames.includes("app_get_engine_status"), "missing app_get_engine_status tool");
   assert.ok(toolNames.includes("app_check_update"), "missing app_check_update tool");
   assert.ok(toolNames.includes("app_apply_update"), "missing app_apply_update tool");
   assert.ok(toolNames.includes("app_export_annotations"), "missing app_export_annotations tool");
@@ -101,6 +102,12 @@ try {
   assert.ok(c0?.text?.includes("modeBar"), "app.html missing v2 modeBar");
   assert.ok(c0?.text?.includes("subToolbar"), "app.html missing v2 subToolbar");
   assert.ok(c0?.text?.includes("btnLoadIdMap"), "app.html missing v2 btnLoadIdMap");
+  assert.ok(c0?.text?.includes("canvasToolDock"), "app.html missing v2.1 canvasToolDock");
+  assert.ok(c0?.text?.includes("wandGuideCard"), "app.html missing v2.1 wandGuideCard");
+  assert.ok(c0?.text?.includes("btnEngineBadge"), "app.html missing v2.1 btnEngineBadge");
+  assert.ok(c0?.text?.includes("enginePopover"), "app.html missing v2.1 enginePopover");
+  assert.ok(c0?.text?.includes("versionBadge"), "app.html missing v2.1 versionBadge");
+  assert.ok(c0?.text?.includes("btnCheckUpdateNow"), "app.html missing v2.1 btnCheckUpdateNow");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -108,6 +115,18 @@ try {
   assert.equal(lexData?.ok, true, "app_get_lexicon failed");
   assert.ok(Array.isArray(lexData?.customLexicon), "customLexicon should be an array");
   console.log("3b. LEXICON:", { ok: lexData.ok, customCount: lexData.customLexicon.length });
+
+  const engRes = await rpc("tools/call", { name: "app_get_engine_status", arguments: {} });
+  const engData = engRes.result?.structuredContent;
+  assert.equal(engData?.ok, true, "app_get_engine_status failed");
+  assert.ok(["banana3", "standard"].includes(engData?.recommendedMode), "unexpected recommendedMode");
+  assert.ok(typeof engData?.pluginVersion === "string" && engData.pluginVersion.length >= 5, "missing pluginVersion");
+  assert.ok(typeof engData?.engineModelLabel === "string" && engData.engineModelLabel.length > 0, "missing engineModelLabel");
+  console.log("3b2. ENGINE_STATUS:", {
+    recommendedMode: engData.recommendedMode,
+    pluginVersion: engData.pluginVersion,
+    engineModelLabel: engData.engineModelLabel,
+  });
 
   const chkRes = await rpc("tools/call", { name: "app_check_update", arguments: {} });
   const chkData = chkRes.result?.structuredContent;
@@ -306,6 +325,26 @@ try {
   assert.equal(edSeg.stylePreset, "raw");
   assert.ok(edSeg.message.includes("Color-ID"), "missing Color-ID segmentation prompt");
   console.log("7e. SEGMENT MODE OK");
+
+  // 7f. Standard compatible engine mode (no --thinking / no CLI flags)
+  const expStd = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "standard",
+      taskMode: "edit",
+      sizeTier: "2K",
+      boxes: [{ x1: 0.15, y1: 0.2, x2: 0.6, y2: 0.7, shape: "rect", instruction: "桌面改为浅色橡木" }],
+    },
+  });
+  const edStd = expStd.result?.structuredContent;
+  assert.equal(edStd?.ok, true, `standard export failed: ${JSON.stringify(edStd)}`);
+  assert.equal(edStd.engineMode, "standard");
+  assert.ok(!edStd.message.includes("--thinking"), "standard mode should not emit --thinking flag");
+  assert.ok(edStd.message.includes("桌面改为浅色橡木"), "standard mode missing edit instruction");
+  assert.ok(edStd.message.includes("IMAGE 1"), "standard mode missing source image");
+  assert.ok(edStd.message.includes("IMAGE 2"), "standard mode missing annotated guide image");
+  console.log("7f. STANDARD ENGINE COMPAT MODE OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });
