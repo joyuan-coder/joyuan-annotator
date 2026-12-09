@@ -53,6 +53,7 @@ ASPECT_RATIO_TABLE: list[tuple[str, float]] = [
     ("4:1", 4.0),
     ("1:4", 0.25),
 ]
+ASPECT_RATIO_MAP: dict[str, float] = {name: val for name, val in ASPECT_RATIO_TABLE}
 
 
 def infer_aspect_ratio(w: int, h: int) -> str:
@@ -480,6 +481,9 @@ def cmd_export(req: dict) -> dict:
 
     boxes = req.get("boxes") or []
     global_note = (req.get("globalNote") or "").strip()
+    requested_aspect = (req.get("aspectRatio") or "auto").strip()
+    if requested_aspect != "auto" and requested_aspect not in ASPECT_RATIO_MAP:
+        requested_aspect = "auto"
     size_tier = (req.get("sizeTier") or "1K").upper()
     if size_tier not in ("1K", "2K", "4K", "8K"):
         size_tier = "1K"
@@ -534,14 +538,40 @@ def cmd_export(req: dict) -> dict:
                 if len(ref_items) >= 3:
                     break
 
-    if task_mode in ("edit", "cutout") and not boxes and not global_note:
-        return {"ok": False, "error": "请至少标注一个修改区域，或填写整图修改说明。"}
-
     with Image.open(img_path) as raw_img:
         src_img = ImageOps.exif_transpose(raw_img)
         src_img.load()
     orig_w, orig_h = src_img.size
-    aspect_ratio = infer_aspect_ratio(orig_w, orig_h)
+    orig_aspect = infer_aspect_ratio(orig_w, orig_h)
+    orig_ratio_val = float(orig_w) / float(orig_h) if orig_h > 0 else (16.0 / 9.0)
+
+    if task_mode in ("split", "segment") or requested_aspect == "auto" or requested_aspect not in ASPECT_RATIO_MAP:
+        requested_aspect = "auto"
+        aspect_ratio = orig_aspect
+        aspect_changed = False
+        expand_direction = ""
+    else:
+        aspect_ratio = requested_aspect
+        target_val = ASPECT_RATIO_MAP[aspect_ratio]
+        ratio_diff = abs(math.log(orig_ratio_val / target_val))
+        aspect_changed = (aspect_ratio != orig_aspect) or (ratio_diff > 0.04)
+        if aspect_changed:
+            if target_val > orig_ratio_val * 1.03:
+                expand_direction = "horizontal"
+            elif target_val < orig_ratio_val / 1.03:
+                expand_direction = "vertical"
+            else:
+                expand_direction = "reframe"
+        else:
+            expand_direction = ""
+
+    if aspect_changed:
+        restore_composite = False
+
+    if task_mode == "cutout" and not boxes and not global_note:
+        return {"ok": False, "error": "请至少标注一个要提取的物件区域，或填写补充说明。"}
+    if task_mode == "edit" and not boxes and not global_note and not aspect_changed:
+        return {"ok": False, "error": "请至少标注一个修改区域、切换新的目标画幅比例，或填写整图修改说明。"}
 
     max_render_edge = 2048
     if max(orig_w, orig_h) > max_render_edge:
@@ -772,7 +802,11 @@ def cmd_export(req: dict) -> dict:
         "mask_image": mask_saved_path,
         "has_irregular_mask": has_irregular_mask,
         "orig_size": {"width": orig_w, "height": orig_h},
+        "orig_aspect_ratio": orig_aspect,
+        "requested_aspect_ratio": requested_aspect,
         "aspect_ratio": aspect_ratio,
+        "aspect_changed": aspect_changed,
+        "expand_direction": expand_direction,
         "size_tier": size_tier,
         "thinking_level": thinking_level,
         "style_preset": style_preset,
@@ -806,8 +840,9 @@ def cmd_export(req: dict) -> dict:
         lines.append("- 生成保存后，可在画板工具栏切换「魔棒」并导入此通道图，一键点选整面墙/地面统一换材质（保存到同级 `AI\\` 新文件，绝不覆盖原图）。")
 
     elif task_mode == "cutout":
+        aspect_cut_note = f"（由原图 {orig_aspect} 适配目标画幅居中留白）" if aspect_changed else ""
         lines.append(
-            f"请{engine_prefix}从原图中**精准提取透明 PNG 素材**（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+            f"请{engine_prefix}从原图中**精准提取透明 PNG 素材**（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`{aspect_cut_note}，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
         )
         lines.append("")
         lines.append(f"- **干净原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
@@ -861,13 +896,24 @@ def cmd_export(req: dict) -> dict:
         lines.append("- 保存各独立透明图层 PNG 到同级 `AI\\` 目录（带 `_layer01` 等后缀，绝不覆盖原图）。")
 
     else:
-        if engine_mode == "standard":
+        if aspect_changed and not exported_boxes:
+            if engine_mode == "standard":
+                lines.append(
+                    f"请使用当前可用的图像编辑 / 内置生图工具，将这张图由原图比例 `{orig_aspect}` 调整并智能扩图至目标画幅 **`{aspect_ratio}`**（参考规格：**`{size_tier}`**，质感偏好：`{style_preset}`）："
+                )
+            else:
+                lines.append(
+                    f"请{engine_prefix}对这张图执行**画幅比例调整与 AI 智能扩图（Outpainting）**（从原图 `{orig_aspect}` 扩展为目标画幅：**`{aspect_ratio}`**，参数：`--aspect {aspect_ratio}`，目标规格：**`{size_tier}`**，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+                )
+        elif engine_mode == "standard":
+            aspect_std_note = f"（由原图 `{orig_aspect}` 智能扩图至 `{aspect_ratio}`）" if aspect_changed else ""
             lines.append(
-                f"请使用当前可用的图像编辑 / 内置生图工具，按我在改图画板里的标注局部修改这张图（目标画幅保持约 `{aspect_ratio}`，参考规格：**`{size_tier}`**，质感偏好：`{style_preset}`）："
+                f"请使用当前可用的图像编辑 / 内置生图工具，按我在改图画板里的标注局部修改这张图（目标画幅 `{aspect_ratio}`{aspect_std_note}，参考规格：**`{size_tier}`**，质感偏好：`{style_preset}`）："
             )
         else:
+            aspect_b3_note = f"（由原图 {orig_aspect} 智能扩图调整）" if aspect_changed else ""
             lines.append(
-                f"请{engine_prefix}按我在改图画板里的标注局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+                f"请{engine_prefix}按我在改图画板里的标注局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`{aspect_b3_note}，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
             )
         lines.append("")
         lines.append(f"- **干净待改原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
@@ -923,6 +969,19 @@ def cmd_export(req: dict) -> dict:
                 lines.append(f"- **区域 {eb['id']}**（{coord_desc}）：{tag_prefix}{inst}" + (f" {extra_txt}" if extra_txt else ""))
             lines.append("")
 
+        if aspect_changed:
+            if expand_direction == "horizontal":
+                expand_desc = "以原图完整主体为基准，向左右两侧自然延伸扩展画面（Outpainting），延续原有的建筑空间结构、墙顶地面材质纹理、透视灭点与自然光影，严禁拉伸变形、压扁或强行裁切原图核心主体。"
+            elif expand_direction == "vertical":
+                expand_desc = "以原图核心主体为基准，向上下（天花吊顶与地面前景）自然延伸扩展画面（Outpainting），延续原有的建筑透视、材质纹理与光影氛围，严禁拉伸变形或强行裁切原图核心主体。"
+            else:
+                expand_desc = "保持原图主体比例与透视严禁拉伸变形，自然微调并延伸边缘画面以适配目标画幅。"
+            lines.append(f"### 画幅比例调整与 AI 智能扩图要求（{orig_aspect} → {aspect_ratio}）")
+            lines.append(f"- **目标画幅**：`{aspect_ratio}`（原图尺寸 `{orig_w}x{orig_h}`，约 `{orig_aspect}`）。")
+            lines.append(f"- **画面延伸策略**：{expand_desc}")
+            lines.append("- **边缘融合**：原图边界与新生成延伸区之间必须无缝过渡、光照色温与镜头畸变保持完全一致，不得出现生硬接缝或重复伪影。")
+            lines.append("")
+
         if global_note:
             lines.append(f"### 整图补充说明\n{global_note}\n")
 
@@ -938,7 +997,10 @@ def cmd_export(req: dict) -> dict:
                     f"- **开启原片无损局部回贴**：出图验收通过后，{cmd_hint}按上述框选坐标（`{rects_str}`，搭配适当羽化与色温对齐）将改好的区域羽化回贴到原图，确保框外 100% 保持原片原始像素清晰度。"
                 )
         else:
-            lines.append("- 成图务必移除所有彩色方框、涂抹色块、数字圆标与移动箭头，保存到同级 `AI\\` 新版本文件（绝不覆盖原图）并验收像素。")
+            if aspect_changed and not exported_boxes:
+                lines.append("- 成图严格保持原图主体不变形，保存到同级 `AI\\` 新版本文件（绝不覆盖原图）并验收扩图边缘过渡自然度。")
+            else:
+                lines.append("- 成图务必移除所有彩色方框、涂抹色块、数字圆标与移动箭头，保存到同级 `AI\\` 新版本文件（绝不覆盖原图）并验收像素。")
 
     return {
         "ok": True,
@@ -951,7 +1013,9 @@ def cmd_export(req: dict) -> dict:
         "hasIrregularMask": has_irregular_mask,
         "arrowCount": arrow_count,
         "hexCount": hex_count,
+        "origAspectRatio": orig_aspect,
         "aspectRatio": aspect_ratio,
+        "aspectChanged": aspect_changed,
         "thinkingLevel": thinking_level,
         "stylePreset": style_preset,
         "refCount": len(ref_items),

@@ -26,6 +26,36 @@ const BOX_COLORS = [
 const QUICK_TAGS = ["换材质", "删杂物", "调灯光", "改造型", "去文字", "保原片肌理"];
 const SHAPE_LABELS = { rect: "框选", polygon: "多边形", brush: "画笔", wand: "魔棒" };
 const SPLIT_LAYER_PRESETS = ["背景/天空", "建筑墙顶", "地面", "软装家具", "绿植配景", "招牌文字"];
+const ASPECT_RATIO_TABLE = [
+  ["16:9", 16 / 9],
+  ["3:2", 3 / 2],
+  ["4:3", 4 / 3],
+  ["5:4", 5 / 4],
+  ["1:1", 1],
+  ["4:5", 4 / 5],
+  ["3:4", 3 / 4],
+  ["2:3", 2 / 3],
+  ["9:16", 9 / 16],
+  ["21:9", 21 / 9],
+  ["4:1", 4],
+  ["1:4", 0.25],
+];
+const ASPECT_RATIO_MAP = Object.fromEntries(ASPECT_RATIO_TABLE);
+
+function inferAspectRatio(w, h) {
+  if (!w || !h) return "16:9";
+  const ratio = w / h;
+  let best = "16:9";
+  let bestDiff = Infinity;
+  for (const [name, target] of ASPECT_RATIO_TABLE) {
+    const diff = Math.abs(Math.log(ratio / target));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = name;
+    }
+  }
+  return best;
+}
 
 const state = {
   imagePath: "",
@@ -34,6 +64,8 @@ const state = {
   imageName: "",
   origWidth: 0,
   origHeight: 0,
+  origAspectRatio: "",
+  aspectRatio: "auto",
   imgEl: null,
   imgDataCache: null,
   baseImgEl: null,
@@ -174,11 +206,14 @@ const emptyRecentList = $("emptyRecentList");
 const btnDirUp = $("btnDirUp");
 const globalNoteInput = $("globalNote");
 const sizeTierSelect = $("sizeTier");
+const aspectRatioSelect = $("aspectRatio");
+const aspectExpandBadge = $("aspectExpandBadge");
 const stylePresetSelect = $("stylePreset");
 const thinkingSelect = $("thinkingLevel");
 const btnAddRef = $("btnAddRef");
 const refChipRow = $("refChipRow");
 const restoreCheck = $("restoreComposite");
+const restoreCompositeLabel = $("restoreCompositeLabel");
 const toastEl = $("toast");
 const btnLexicon = $("btnLexicon");
 const lexiconPanel = $("lexiconPanel");
@@ -217,16 +252,96 @@ function setBusy(flag, label = "") {
   }
 }
 
+function getAspectState() {
+  const allowChange = state.taskMode === "edit" || state.taskMode === "cutout";
+  const selected = allowChange ? (aspectRatioSelect?.value || state.aspectRatio || "auto") : "auto";
+  const origRatio = state.origWidth && state.origHeight ? state.origWidth / state.origHeight : null;
+  const origLabel = state.origAspectRatio || (origRatio ? inferAspectRatio(state.origWidth, state.origHeight) : "");
+  const targetVal = selected !== "auto" ? ASPECT_RATIO_MAP[selected] : null;
+  const isChanged = Boolean(
+    targetVal &&
+      origRatio &&
+      (selected !== origLabel || Math.abs(Math.log(origRatio / targetVal)) > 0.04)
+  );
+  return { allowChange, selected, origLabel, origRatio, targetVal, isChanged };
+}
+
+function getOutpaintBoxInImageSpace() {
+  if (!state.imgEl) return null;
+  const aspectSt = getAspectState();
+  if (!aspectSt.isChanged || !aspectSt.targetVal) return null;
+  const iw = state.imgEl.naturalWidth;
+  const ih = state.imgEl.naturalHeight;
+  if (!iw || !ih) return null;
+  const origR = iw / ih;
+  const targetR = aspectSt.targetVal;
+  let outW = iw;
+  let outH = ih;
+  let padX = 0;
+  let padY = 0;
+  if (targetR > origR) {
+    outW = ih * targetR;
+    padX = (outW - iw) / 2;
+  } else {
+    outH = iw / targetR;
+    padY = (outH - ih) / 2;
+  }
+  return { x: -padX, y: -padY, w: outW, h: outH, padX, padY, targetLabel: aspectSt.selected };
+}
+
+function updateAspectUI() {
+  const aspectSt = getAspectState();
+  if (aspectRatioSelect) {
+    const autoOpt = aspectRatioSelect.querySelector('option[value="auto"]');
+    if (autoOpt) {
+      autoOpt.textContent = aspectSt.origLabel ? `原图比例 (${aspectSt.origLabel})` : "原图比例（自动）";
+    }
+    aspectRatioSelect.disabled = !aspectSt.allowChange;
+    if (!aspectSt.allowChange) {
+      aspectRatioSelect.title = "拆图层 / 材质通道模式需严格保持原图 1:1 比例";
+    } else {
+      aspectRatioSelect.title = "默认识别并保持原图比例；切换其他比例时，画布自动显示虚线扩图框，缺失画面由 AI 自然延伸补全";
+    }
+  }
+  if (aspectExpandBadge) {
+    if (aspectSt.isChanged && aspectSt.origLabel) {
+      aspectExpandBadge.textContent = `↔ AI 扩图 ${aspectSt.origLabel} → ${aspectSt.selected}`;
+      aspectExpandBadge.classList.add("show");
+    } else {
+      aspectExpandBadge.textContent = "";
+      aspectExpandBadge.classList.remove("show");
+    }
+  }
+  if (restoreCheck && restoreCompositeRow) {
+    const conflict = state.taskMode === "edit" && aspectSt.isChanged;
+    restoreCheck.disabled = conflict;
+    if (conflict) restoreCheck.checked = false;
+    restoreCompositeRow.classList.toggle("disabled", conflict);
+    if (restoreCompositeLabel) {
+      restoreCompositeLabel.textContent = conflict
+        ? `画幅已调整（${aspectSt.origLabel} → ${aspectSt.selected}），AI 自动扩图，已关闭原片回贴`
+        : "改完后选区外自动回贴原片像素（保原片清晰度）";
+    }
+  }
+  updateSendButtonLabel();
+}
+
 function updateSendButtonLabel() {
   const tier = (sizeTierSelect?.value || "1K").toUpperCase();
   const isHighTier = tier === "4K" || tier === "8K";
   btnSend.classList.toggle("high-tier", isHighTier);
-  const modeActionText = {
-    edit: "开始改图",
-    cutout: "透明抠图",
-    split: "一键拆图层",
-    segment: "生成通道图",
-  }[state.taskMode] || "开始改图";
+  const aspectSt = getAspectState();
+  let modeActionText =
+    {
+      edit: "开始改图",
+      cutout: "透明抠图",
+      split: "一键拆图层",
+      segment: "生成通道图",
+    }[state.taskMode] || "开始改图";
+
+  if (state.taskMode === "edit" && aspectSt.isChanged) {
+    modeActionText = state.boxes.length === 0 ? `扩图至 ${aspectSt.selected}` : `改图并扩至 ${aspectSt.selected}`;
+  }
 
   if (state.canMessage) {
     btnSend.textContent = isHighTier
@@ -254,6 +369,7 @@ function maybeAutoRecommendThinking() {
   if (!thinkingSelect || state.thinkingTouched) return;
   const needHigh =
     state.taskMode !== "edit" ||
+    getAspectState().isChanged ||
     state.boxes.length >= 2 ||
     state.refImages.length > 0 ||
     state.boxes.some(
@@ -432,6 +548,7 @@ function renderModeUI() {
     }
   }
 
+  updateAspectUI();
   updateSendButtonLabel();
 }
 
@@ -597,7 +714,10 @@ function fitToView() {
   const pad = 20;
   const availW = Math.max(60, rect.width - pad * 2);
   const availH = Math.max(60, rect.height - pad * 2);
-  const scale = Math.min(availW / state.imgEl.naturalWidth, availH / state.imgEl.naturalHeight);
+  const outBox = getOutpaintBoxInImageSpace();
+  const fitW = outBox ? outBox.w : state.imgEl.naturalWidth;
+  const fitH = outBox ? outBox.h : state.imgEl.naturalHeight;
+  const scale = Math.min(availW / fitW, availH / fitH);
   state.scale = Math.max(0.15, Math.min(4, scale));
   state.offsetX = (rect.width - state.imgEl.naturalWidth * state.scale) / 2;
   state.offsetY = (rect.height - state.imgEl.naturalHeight * state.scale) / 2;
@@ -781,6 +901,31 @@ function draw() {
 
   const drawW = activeImg.naturalWidth * state.scale;
   const drawH = activeImg.naturalHeight * state.scale;
+  const outBox = !state.comparingBase ? getOutpaintBoxInImageSpace() : null;
+
+  if (outBox) {
+    const ox = state.offsetX + outBox.x * state.scale;
+    const oy = state.offsetY + outBox.y * state.scale;
+    const ow = outBox.w * state.scale;
+    const oh = outBox.h * state.scale;
+    ctx.save();
+    ctx.fillStyle = "rgba(59, 130, 246, 0.11)";
+    ctx.fillRect(ox, oy, ow, oh);
+    ctx.fillStyle = "rgba(59, 130, 246, 0.72)";
+    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const padXScreen = outBox.padX * state.scale;
+    const padYScreen = outBox.padY * state.scale;
+    if (padXScreen >= 38) {
+      ctx.fillText("AI 延伸", ox + padXScreen / 2, state.offsetY + drawH / 2);
+      ctx.fillText("AI 延伸", state.offsetX + drawW + padXScreen / 2, state.offsetY + drawH / 2);
+    } else if (padYScreen >= 28) {
+      ctx.fillText("AI 延伸", state.offsetX + drawW / 2, oy + padYScreen / 2);
+      ctx.fillText("AI 延伸", state.offsetX + drawW / 2, state.offsetY + drawH + padYScreen / 2);
+    }
+    ctx.restore();
+  }
 
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.28)";
@@ -797,6 +942,34 @@ function draw() {
     ctx.save();
     ctx.globalAlpha = state.idMapOpacity;
     ctx.drawImage(state.idMapImgEl, state.offsetX, state.offsetY, drawW, drawH);
+    ctx.restore();
+  }
+
+  if (outBox) {
+    const ox = state.offsetX + outBox.x * state.scale;
+    const oy = state.offsetY + outBox.y * state.scale;
+    const ow = outBox.w * state.scale;
+    const oh = outBox.h * state.scale;
+    ctx.save();
+    ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = "#3b82f6";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox, oy, ow, oh);
+    ctx.setLineDash([]);
+
+    const pillText = `目标画幅 ${outBox.targetLabel} · 虚线区由 AI 自然延伸补全`;
+    ctx.font = "600 11px system-ui, sans-serif";
+    const tw = ctx.measureText(pillText).width + 20;
+    const px = ox + (ow - tw) / 2;
+    const py = Math.max(8, oy - 26);
+    ctx.fillStyle = "rgba(37, 99, 235, 0.92)";
+    ctx.beginPath();
+    ctx.roundRect(px, py, tw, 22, 11);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(pillText, px + tw / 2, py + 11.5);
     ctx.restore();
   }
 
@@ -1019,15 +1192,18 @@ function renderBoxList(focusUid = null) {
   btnClear.disabled = state.boxes.length === 0;
 
   if (state.boxes.length === 0) {
+    const aspectSt = getAspectState();
     const emptyHint =
       state.taskMode === "segment"
         ? "当前为「生成通道图」模式，无需画框，点击下方蓝色按钮即可直接生成！"
         : state.taskMode === "split"
         ? "可不画框直接整图拆层，或在画布上方选择框选/多边形标出重点物件。"
+        : state.taskMode === "edit" && aspectSt.isChanged
+        ? `已设置扩图目标画幅 ${aspectSt.selected}，可直接点击下方按钮纯扩图，或先标注局部区域一起修改！`
         : "点击画布正上方工具栏（框选 / 多边形 / 画笔 / 魔棒 / 箭头）开始标注";
     boxList.innerHTML = `
       <div class="empty-boxes">
-        <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : "在左侧图片上标注修改区域"}</div>
+        <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : aspectSt.isChanged && state.taskMode === "edit" ? `AI 智能扩图（${aspectSt.origLabel} → ${aspectSt.selected}）` : "在左侧图片上标注修改区域"}</div>
         <div class="empty-boxes-sub">${emptyHint}</div>
       </div>
     `;
@@ -1354,6 +1530,9 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.imageName = data.name;
     state.origWidth = data.origWidth;
     state.origHeight = data.origHeight;
+    state.origAspectRatio = inferAspectRatio(data.origWidth, data.origHeight);
+    state.aspectRatio = "auto";
+    if (aspectRatioSelect) aspectRatioSelect.value = "auto";
     state.imgEl = imgEl;
     state.imgDataCache = extractImageData(imgEl);
     state.boxes = [];
@@ -1383,8 +1562,9 @@ async function openImageByPath(imagePath, baseImagePath = "") {
 
     fileTitle.textContent = data.name;
     fileTitle.title = data.path;
-    dimBadge.textContent = `${data.origWidth}×${data.origHeight}`;
+    dimBadge.textContent = `${data.origWidth}×${data.origHeight} · ${state.origAspectRatio}`;
     dimBadge.style.display = "inline-flex";
+    updateAspectUI();
     emptyState.style.display = "none";
     directPathInput.value = data.path;
 
@@ -1642,8 +1822,13 @@ async function exportAndDispatch(copyOnly = false) {
     return;
   }
   const globalNote = globalNoteInput.value.trim();
-  if ((state.taskMode === "edit" || state.taskMode === "cutout") && state.boxes.length === 0 && !globalNote) {
-    showToast("请先在图片上标注至少一个区域，或在下方填写整图补充说明", "error", 3600);
+  const aspectSt = getAspectState();
+  if (state.taskMode === "cutout" && state.boxes.length === 0 && !globalNote) {
+    showToast("请先在图片上标注要提取的物件区域，或在下方填写补充说明", "error", 3600);
+    return;
+  }
+  if (state.taskMode === "edit" && state.boxes.length === 0 && !globalNote && !aspectSt.isChanged) {
+    showToast("请先在图片上标注至少一个区域、切换目标画幅，或在下方填写整图补充说明", "error", 3600);
     return;
   }
 
@@ -1669,10 +1854,11 @@ async function exportAndDispatch(copyOnly = false) {
         splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
         refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
         globalNote,
+        aspectRatio: aspectSt.allowChange ? aspectSt.selected : "auto",
         sizeTier: sizeTierSelect.value,
         thinkingLevel: state.engineMode === "banana3" ? effectiveThinking : "auto",
         stylePreset: effectiveStyle,
-        restoreComposite: state.taskMode === "edit" ? restoreCheck.checked : false,
+        restoreComposite: state.taskMode === "edit" && !aspectSt.isChanged ? restoreCheck.checked : false,
         boxes: state.boxes.map((b) => ({
           x1: b.x1,
           y1: b.y1,
@@ -1708,7 +1894,9 @@ async function exportAndDispatch(copyOnly = false) {
       } else {
         showToast(
           state.taskMode === "edit"
-            ? `已发送 ${data.boxCount} 处标注（含黑白蒙版）到对话，AI 即将出图！`
+            ? data.aspectChanged && data.boxCount === 0
+              ? `已发送智能扩图任务（${data.origAspectRatio} → ${data.aspectRatio}）到对话，AI 即将出图！`
+              : `已发送 ${data.boxCount} 处标注（含黑白蒙版）到对话，AI 即将出图！`
             : `已发送「${state.taskMode}」任务到对话，AI 即将开始生成！`,
           "success",
           4200
@@ -2314,6 +2502,21 @@ btnCopy.addEventListener("click", () => exportAndDispatch(true));
 if (sizeTierSelect) {
   sizeTierSelect.addEventListener("change", () => updateSendButtonLabel());
 }
+if (aspectRatioSelect) {
+  aspectRatioSelect.addEventListener("change", () => {
+    state.aspectRatio = aspectRatioSelect.value || "auto";
+    updateAspectUI();
+    maybeAutoRecommendThinking();
+    renderBoxList();
+    if (state.imgEl) {
+      fitToView();
+      const aspectSt = getAspectState();
+      if (aspectSt.isChanged) {
+        showToast(`已切换目标画幅 ${aspectSt.selected}（虚线区域将由 AI 自动扩图补全）`, "info", 2600);
+      }
+    }
+  });
+}
 if (thinkingSelect) {
   thinkingSelect.addEventListener("change", () => {
     state.thinkingTouched = true;
@@ -2555,7 +2758,7 @@ if (btnCheckUpdateNow) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "2.1.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.2.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;

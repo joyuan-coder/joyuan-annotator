@@ -451,6 +451,31 @@
       cursor: pointer;
       user-select: none;
     }
+    .check-row.disabled {
+      opacity: 0.54;
+      cursor: not-allowed;
+    }
+    .aspect-badge {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.38);
+      color: #3b82f6;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .aspect-badge.show { display: inline-flex; }
+    @media (prefers-color-scheme: dark) {
+      .aspect-badge { color: #60a5fa; }
+    }
+    [data-theme="dark"] .aspect-badge { color: #60a5fa; }
     .action-row {
       display: flex;
       gap: 6px;
@@ -1417,6 +1442,24 @@
               <option value="4K">4K 超清大图</option>
               <option value="8K">8K 印刷超清</option>
             </select>
+            <label for="aspectRatio">画幅</label>
+            <select id="aspectRatio" class="select-input" style="flex:1.15" title="默认识别并保持原图比例；切换其他比例时，画布自动显示虚线扩图框，缺失画面由 AI 自然延伸补全">
+              <option value="auto" selected>原图比例（自动）</option>
+              <option value="16:9">16:9 宽屏横幅</option>
+              <option value="3:2">3:2 相机横幅</option>
+              <option value="4:3">4:3 建筑横幅</option>
+              <option value="5:4">5:4 微横构图</option>
+              <option value="1:1">1:1 正方形</option>
+              <option value="4:5">4:5 竖版详情</option>
+              <option value="3:4">3:4 竖版空间</option>
+              <option value="2:3">2:3 相机竖幅</option>
+              <option value="9:16">9:16 手机竖屏</option>
+              <option value="21:9">21:9 超宽全景</option>
+              <option value="4:1">4:1 超宽条幅</option>
+              <option value="1:4">1:4 超长竖幅</option>
+            </select>
+          </div>
+          <div class="opt-row">
             <label for="stylePreset">质感</label>
             <select id="stylePreset" class="select-input" style="flex:1">
               <option value="auto" selected>auto 自动实拍</option>
@@ -1425,11 +1468,9 @@
               <option value="arch-photo">纯室内概念</option>
               <option value="raw">raw 关闭预设</option>
             </select>
-          </div>
-          <div class="opt-row">
             <span id="thinkingWrap" style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0">
               <label for="thinkingLevel">思考</label>
-              <select id="thinkingLevel" class="select-input" style="flex:1" title="Banana 3 视觉思考深度：复杂选区、透明通道或锁透视建议 high">
+              <select id="thinkingLevel" class="select-input" style="flex:1" title="Banana 3 视觉思考深度：复杂选区、透明通道、扩图或锁透视建议 high">
                 <option value="auto" selected>auto 自动</option>
                 <option value="high">high 深度精修</option>
                 <option value="medium">medium 均衡</option>
@@ -1437,12 +1478,15 @@
                 <option value="minimal">minimal 极速</option>
               </select>
             </span>
+          </div>
+          <div class="opt-row" style="justify-content:space-between">
             <button id="btnAddRef" type="button" class="tb-btn" style="padding:3px 8px;font-size:11px;flex-shrink:0" title="挂载 1–3 张材质/软装/字体样式参考图（点标签可切材质或字体）">+ 参考图</button>
+            <span id="aspectExpandBadge" class="aspect-badge" title="画幅比例已调整，虚线外延区域将由 AI 自动补全"></span>
           </div>
           <div id="refChipRow" class="ref-chip-row"></div>
           <label id="restoreCompositeRow" class="check-row" title="AI改完后自动按导出的精确黑白蒙版做局部无损羽化回贴，选区外100%保留原片像素清晰度">
             <input id="restoreComposite" type="checkbox" />
-            <span>改完后选区外自动回贴原片像素（保原片清晰度）</span>
+            <span id="restoreCompositeLabel">改完后选区外自动回贴原片像素（保原片清晰度）</span>
           </label>
           <div class="action-row">
             <button id="btnSend" type="button" class="btn-primary" disabled>发送到对话开始改图</button>

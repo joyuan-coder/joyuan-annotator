@@ -108,6 +108,7 @@ try {
   assert.ok(c0?.text?.includes("enginePopover"), "app.html missing v2.1 enginePopover");
   assert.ok(c0?.text?.includes("versionBadge"), "app.html missing v2.1 versionBadge");
   assert.ok(c0?.text?.includes("btnCheckUpdateNow"), "app.html missing v2.1 btnCheckUpdateNow");
+  assert.ok(c0?.text?.includes('id="aspectRatio"'), "app.html missing v2.2 aspectRatio select");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -345,6 +346,50 @@ try {
   assert.ok(edStd.message.includes("IMAGE 1"), "standard mode missing source image");
   assert.ok(edStd.message.includes("IMAGE 2"), "standard mode missing annotated guide image");
   console.log("7f. STANDARD ENGINE COMPAT MODE OK");
+
+  // 7g. Pure aspect-ratio outpainting (4:3 -> 16:9, zero boxes allowed)
+  const expExpandOnly = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "edit",
+      aspectRatio: "16:9",
+      sizeTier: "2K",
+      thinkingLevel: "high",
+      boxes: [],
+    },
+  });
+  const edExpOnly = expExpandOnly.result?.structuredContent;
+  assert.equal(edExpOnly?.ok, true, `expand-only export failed: ${JSON.stringify(edExpOnly)}`);
+  assert.equal(edExpOnly.origAspectRatio, "4:3");
+  assert.equal(edExpOnly.aspectRatio, "16:9");
+  assert.equal(edExpOnly.aspectChanged, true);
+  assert.equal(edExpOnly.meta?.restore_composite, false);
+  assert.ok(edExpOnly.message.includes("--aspect 16:9"), "missing target --aspect 16:9");
+  assert.ok(edExpOnly.message.includes("左右两侧自然延伸扩展"), "missing horizontal outpainting guidance");
+  console.log("7g. PURE ASPECT OUTPAINTING (4:3 -> 16:9) OK");
+
+  // 7h. Vertical aspect change + box edit with restoreComposite auto-disabled
+  const expExpandBox = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "edit",
+      aspectRatio: "9:16",
+      sizeTier: "2K",
+      restoreComposite: true,
+      boxes: [{ x1: 0.2, y1: 0.3, x2: 0.7, y2: 0.8, shape: "rect", instruction: "桌面换浅橡木" }],
+    },
+  });
+  const edExpBox = expExpandBox.result?.structuredContent;
+  assert.equal(edExpBox?.ok, true, `vertical expand + box failed: ${JSON.stringify(edExpBox)}`);
+  assert.equal(edExpBox.aspectRatio, "9:16");
+  assert.equal(edExpBox.aspectChanged, true);
+  assert.equal(edExpBox.meta?.restore_composite, false, "expected restore_composite forced false when aspectChanged");
+  assert.ok(edExpBox.message.includes("--aspect 9:16"), "missing target --aspect 9:16");
+  assert.ok(edExpBox.message.includes("上下"), "missing vertical outpainting guidance");
+  assert.ok(!edExpBox.message.includes("开启原片无损局部回贴"), "restore composite prompt should be omitted when aspectChanged");
+  console.log("7h. VERTICAL EXPAND + RESTORE GUARD (4:3 -> 9:16) OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });
