@@ -4,17 +4,28 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import { LEXICON_CATEGORIES, BUILTIN_LEXICON } from "./prompt_lexicon.mjs";
+import {
+  extractImageData,
+  sampleHexAt,
+  magicWandSelect,
+  maskToColoredCanvas,
+  maskToBinaryDataUrl,
+  computeRegionBbox,
+  hitTestRegion,
+} from "./mask_engine.mjs";
 
 const BOX_COLORS = [
-  { hex: "#ef4444", fill: "rgba(239, 68, 68, 0.16)", activeFill: "rgba(239, 68, 68, 0.25)" },
-  { hex: "#f97316", fill: "rgba(249, 115, 22, 0.16)", activeFill: "rgba(249, 115, 22, 0.25)" },
-  { hex: "#3b82f6", fill: "rgba(59, 130, 246, 0.16)", activeFill: "rgba(59, 130, 246, 0.25)" },
-  { hex: "#10b981", fill: "rgba(16, 185, 129, 0.16)", activeFill: "rgba(16, 185, 129, 0.25)" },
-  { hex: "#a855f7", fill: "rgba(168, 85, 247, 0.16)", activeFill: "rgba(168, 85, 247, 0.25)" },
-  { hex: "#ec4899", fill: "rgba(236, 72, 153, 0.16)", activeFill: "rgba(236, 72, 153, 0.25)" },
+  { hex: "#ef4444", rgb: [239, 68, 68], fill: "rgba(239, 68, 68, 0.16)", activeFill: "rgba(239, 68, 68, 0.25)" },
+  { hex: "#f97316", rgb: [249, 115, 22], fill: "rgba(249, 115, 22, 0.16)", activeFill: "rgba(249, 115, 22, 0.25)" },
+  { hex: "#3b82f6", rgb: [59, 130, 246], fill: "rgba(59, 130, 246, 0.16)", activeFill: "rgba(59, 130, 246, 0.25)" },
+  { hex: "#10b981", rgb: [16, 185, 129], fill: "rgba(16, 185, 129, 0.16)", activeFill: "rgba(16, 185, 129, 0.25)" },
+  { hex: "#a855f7", rgb: [168, 85, 247], fill: "rgba(168, 85, 247, 0.16)", activeFill: "rgba(168, 85, 247, 0.25)" },
+  { hex: "#ec4899", rgb: [236, 72, 153], fill: "rgba(236, 72, 153, 0.16)", activeFill: "rgba(236, 72, 153, 0.25)" },
 ];
 
 const QUICK_TAGS = ["换材质", "删杂物", "调灯光", "改造型", "去文字", "保原片肌理"];
+const SHAPE_LABELS = { rect: "框选", polygon: "多边形", brush: "画笔", wand: "魔棒" };
+const SPLIT_LAYER_PRESETS = ["背景/天空", "建筑墙顶", "地面", "软装家具", "绿植配景", "招牌文字"];
 
 const state = {
   imagePath: "",
@@ -24,26 +35,45 @@ const state = {
   origWidth: 0,
   origHeight: 0,
   imgEl: null,
+  imgDataCache: null,
   baseImgEl: null,
   comparingBase: false,
 
-  tool: "box", // "box" | "pan"
+  idMapPath: "",
+  idMapImgEl: null,
+  idMapDataCache: null,
+  idMapOpacity: 0.48,
+  wandSource: "image", // "image" | "idmap"
+
+  taskMode: "edit", // "edit" | "cutout" | "split" | "segment"
+  splitLayers: ["建筑墙顶", "地面", "软装家具", "绿植配景"],
+
+  tool: "box", // "box" | "polygon" | "brush" | "wand" | "arrow" | "pan" | "eyedropper"
+  prevToolBeforeEyedropper: "box",
+  eyedropperTargetUid: null,
   spaceHeld: false,
   scale: 1,
   offsetX: 0,
   offsetY: 0,
 
-  boxes: [], // [{ uid, x1, y1, x2, y2, tag, instruction }] normalized 0..1
+  boxes: [], // [{ uid, shape, x1, y1, x2, y2, points?, strokes?, maskDataUrl?, wandMeta?, _mask?, _maskWidth?, _maskHeight?, _overlayCanvas?, arrow?, hexColor?, tag, instruction }]
   selectedUid: null,
   nextUid: 1,
 
-  dragMode: null, // null | "create" | "move" | "resize" | "pan"
+  dragMode: null, // null | "create" | "move" | "resize" | "pan" | "brush" | "arrow"
   resizeCorner: null, // "tl" | "tr" | "bl" | "br"
   dragStartClient: { x: 0, y: 0 },
   dragStartImg: { x: 0, y: 0 },
   dragStartOffset: { x: 0, y: 0 },
   dragOrigBox: null,
   draftBox: null,
+  draftPolygon: [], // [[nx, ny], ...]
+  cursorNorm: null,
+  brushRadiusPx: 26,
+  draftStroke: null,
+  wandTolerance: 24,
+  wandContiguous: true,
+  draftArrow: null, // { boxUid, fromX, fromY, toX, toY }
 
   browsingOpen: false,
   parentDir: "",
@@ -56,7 +86,7 @@ const state = {
   lexFormat: "both", // "both" | "zh" | "en"
   lexTarget: "auto", // "auto" | "box" | "global"
   customLexicon: [],
-  refImages: [],
+  refImages: [], // [{ path, name, role: "material" | "font" }]
   thinkingTouched: false,
   autoHighNotified: false,
   updateInfo: null,
@@ -78,8 +108,35 @@ const dimBadge = $("dimBadge");
 const zoomLabel = $("zoomLabel");
 const boxList = $("boxList");
 const boxCountEl = $("boxCount");
+
 const btnBoxTool = $("btnBoxTool");
+const btnPolyTool = $("btnPolyTool");
+const btnBrushTool = $("btnBrushTool");
+const btnWandTool = $("btnWandTool");
+const btnArrowTool = $("btnArrowTool");
 const btnPanTool = $("btnPanTool");
+
+const subToolbar = $("subToolbar");
+const subPoly = $("subPoly");
+const subBrush = $("subBrush");
+const subWand = $("subWand");
+const subArrow = $("subArrow");
+const subEyedropper = $("subEyedropper");
+const brushSizeRange = $("brushSizeRange");
+const brushSizeVal = $("brushSizeVal");
+const wandTolRange = $("wandTolRange");
+const wandTolVal = $("wandTolVal");
+const wandGlobalCheck = $("wandGlobalCheck");
+const btnLoadIdMap = $("btnLoadIdMap");
+const idMapControls = $("idMapControls");
+const btnWandSource = $("btnWandSource");
+const idMapAlphaRange = $("idMapAlphaRange");
+const btnClearIdMap = $("btnClearIdMap");
+
+const modeBar = $("modeBar");
+const modeExtraPanel = $("modeExtraPanel");
+const restoreCompositeRow = $("restoreCompositeRow");
+
 const btnCompare = $("btnCompare");
 const btnUndo = $("btnUndo");
 const btnClear = $("btnClear");
@@ -140,14 +197,25 @@ function updateSendButtonLabel() {
   const tier = (sizeTierSelect?.value || "1K").toUpperCase();
   const isHighTier = tier === "4K" || tier === "8K";
   btnSend.classList.toggle("high-tier", isHighTier);
+  const modeActionText = {
+    edit: "开始改图",
+    cutout: "透明抠图",
+    split: "一键拆图层",
+    segment: "生成通道图",
+  }[state.taskMode] || "开始改图";
+
   if (state.canMessage) {
-    btnSend.textContent = isHighTier ? `发送到对话（确认 ${tier}）` : "发送到对话开始改图";
+    btnSend.textContent = isHighTier
+      ? `发送到对话 · ${modeActionText}（确认 ${tier}）`
+      : `发送到对话 · ${modeActionText}`;
     btnSend.title = isHighTier
-      ? `高分辨率档位（${tier}）消耗较高，请确认已选好红框与修改要求`
-      : "自动导出红框编号图和精确坐标，并直接发送到当前对话触发改图";
+      ? `高分辨率档位（${tier}）消耗较高，请确认参数与标注区域`
+      : "自动导出引导图、黑白蒙版与精确坐标，直接发回当前对话触发出图";
   } else {
-    btnSend.textContent = isHighTier ? `导出并复制（确认 ${tier}）` : "导出标号图并复制指令";
-    btnSend.title = "当前为独立全局视图，将导出标号图并复制指令到剪贴板";
+    btnSend.textContent = isHighTier
+      ? `导出并复制 · ${modeActionText}（${tier}）`
+      : `导出并复制 · ${modeActionText}`;
+    btnSend.title = "当前为独立全局视图，将导出标注图与蒙版并复制指令到剪贴板";
   }
 }
 
@@ -161,14 +229,22 @@ function updateCapabilitiesUI() {
 function maybeAutoRecommendThinking() {
   if (!thinkingSelect || state.thinkingTouched) return;
   const needHigh =
+    state.taskMode !== "edit" ||
     state.boxes.length >= 2 ||
     state.refImages.length > 0 ||
-    state.boxes.some((b) => b.tag === "保原片肌理" || b.tag === "去文字");
+    state.boxes.some(
+      (b) =>
+        (b.shape && b.shape !== "rect") ||
+        Boolean(b.arrow) ||
+        Boolean(b.hexColor) ||
+        b.tag === "保原片肌理" ||
+        b.tag === "去文字"
+    );
   if (needHigh && thinkingSelect.value !== "high") {
     thinkingSelect.value = "high";
     if (!state.autoHighNotified) {
       state.autoHighNotified = true;
-      showToast("多框/高精度修改，已自动推荐深度思考（high）", "info", 2200);
+      showToast("复杂蒙版 / 多区 / 透明通道任务，已自动推荐深度思考（high）", "info", 2200);
     }
   }
 }
@@ -183,10 +259,24 @@ function renderRefChips() {
   state.refImages.forEach((item, idx) => {
     const chip = document.createElement("span");
     chip.className = "ref-chip";
-    chip.title = item.path;
+    chip.title = `${item.path}\n点击左侧小标签可切换「材质参考」/「字体样式参考」`;
+
+    const roleBtn = document.createElement("button");
+    roleBtn.type = "button";
+    const isFont = item.role === "font";
+    roleBtn.className = `ref-role-pill${isFont ? " font" : ""}`;
+    roleBtn.textContent = isFont ? "字体" : "材质";
+    roleBtn.title = "点击切换参考图用途：材质软装参考 ↔ 字体样式参考";
+    roleBtn.addEventListener("click", () => {
+      item.role = item.role === "font" ? "material" : "font";
+      renderRefChips();
+      showToast(`已将参考图切换为：${item.role === "font" ? "自定义字体参考" : "材质/软装参考"}`, "info", 1800);
+    });
+
     const nameSpan = document.createElement("span");
     nameSpan.className = "ref-chip-name";
-    nameSpan.textContent = `图${idx + 3}: ${item.name}`;
+    nameSpan.textContent = `${item.name}`;
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "ref-chip-del";
@@ -196,6 +286,8 @@ function renderRefChips() {
       state.refImages = state.refImages.filter((_, i) => i !== idx);
       renderRefChips();
     });
+
+    chip.appendChild(roleBtn);
     chip.appendChild(nameSpan);
     chip.appendChild(delBtn);
     refChipRow.appendChild(chip);
@@ -205,10 +297,10 @@ function renderRefChips() {
 async function addReferenceImageViaDialog() {
   if (state.busy) return;
   if (state.refImages.length >= 3) {
-    showToast("最多支持挂载 3 张材质/风格参考图", "warn", 2400);
+    showToast("最多支持挂载 3 张材质/字体参考图", "warn", 2400);
     return;
   }
-  setBusy(true, "正在选择材质/风格参考图...");
+  setBusy(true, "正在选择参考图...");
   try {
     const res = await app.callServerTool({
       name: "app_pick_file",
@@ -222,7 +314,7 @@ async function addReferenceImageViaDialog() {
     if (data.cancelled || !data.path) return;
     const picked = data.path;
     if (state.imagePath && picked.toLowerCase() === state.imagePath.toLowerCase()) {
-      showToast("不能把待改原图本身挂为额外参考图", "warn", 2600);
+      showToast("不能把待改原图本身挂为参考图", "warn", 2600);
       return;
     }
     if (state.refImages.some((r) => r.path.toLowerCase() === picked.toLowerCase())) {
@@ -230,10 +322,10 @@ async function addReferenceImageViaDialog() {
       return;
     }
     const baseName = picked.split(/[\\/]/).pop() || picked;
-    state.refImages.push({ path: picked, name: baseName });
+    state.refImages.push({ path: picked, name: baseName, role: "material" });
     renderRefChips();
     maybeAutoRecommendThinking();
-    showToast(`已挂载参考图：${baseName}`, "success", 2000);
+    showToast(`已挂载参考图：${baseName}（点“材质”标签可切“字体”）`, "success", 2400);
   } catch (err) {
     showToast(`选图失败: ${err?.message || err}`, "error", 4000);
   } finally {
@@ -247,6 +339,133 @@ function getBoxColor(index) {
 
 function clamp01(v) {
   return Math.max(0, Math.min(1, v));
+}
+
+function getNormalizedBrushRadius() {
+  const minPreview = Math.max(200, Math.min(state.imgEl?.naturalWidth || 1000, state.imgEl?.naturalHeight || 1000));
+  return Math.max(0.004, Math.min(0.12, state.brushRadiusPx / minPreview));
+}
+
+function renderModeUI() {
+  if (modeBar) {
+    modeBar.querySelectorAll(".mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === state.taskMode);
+    });
+  }
+  if (restoreCompositeRow) {
+    restoreCompositeRow.style.display = state.taskMode === "edit" ? "flex" : "none";
+  }
+
+  if (modeExtraPanel) {
+    modeExtraPanel.innerHTML = "";
+    if (state.taskMode === "edit") {
+      modeExtraPanel.classList.remove("open");
+    } else if (state.taskMode === "cutout") {
+      modeExtraPanel.classList.add("open");
+      modeExtraPanel.innerHTML = `
+        <div><strong>透明 PNG 抠素材</strong>：用框选 / 画笔 / 魔棒选中单件软装或 LOGO，导出原生 Alpha 透明通道 PNG，可直接拖入 PPT 提案。</div>
+      `;
+    } else if (state.taskMode === "split") {
+      modeExtraPanel.classList.add("open");
+      const title = document.createElement("div");
+      title.innerHTML = `<strong>一键拆对齐透明图层</strong>：可不画框直接整图拆分，或先标注要重点拆出的物件；选出后自动补全被遮挡背景。`;
+      const chips = document.createElement("div");
+      chips.className = "split-layer-chips";
+      SPLIT_LAYER_PRESETS.forEach((layerName) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        const active = state.splitLayers.includes(layerName);
+        chip.className = `split-chip${active ? " active" : ""}`;
+        chip.textContent = active ? `✓ ${layerName}` : layerName;
+        chip.addEventListener("click", () => {
+          if (state.splitLayers.includes(layerName)) {
+            state.splitLayers = state.splitLayers.filter((x) => x !== layerName);
+          } else {
+            state.splitLayers = [...state.splitLayers, layerName];
+          }
+          renderModeUI();
+        });
+        chips.appendChild(chip);
+      });
+      modeExtraPanel.appendChild(title);
+      modeExtraPanel.appendChild(chips);
+    } else if (state.taskMode === "segment") {
+      modeExtraPanel.classList.add("open");
+      const desc = document.createElement("div");
+      desc.innerHTML = `<strong>AI 生成 Color-ID 材质通道图</strong>：无需画框，直接点击下方提交即可生成整图纯色块通道图，用于后续魔棒“一键统一换大面材质”。`;
+      const row = document.createElement("div");
+      row.style.display = "flex";
+      row.style.gap = "6px";
+      const btnImp = document.createElement("button");
+      btnImp.id = "btnSegImportIdMap";
+      btnImp.type = "button";
+      btnImp.className = "mini-btn";
+      btnImp.textContent = state.idMapImgEl ? "✓ 已载入通道图（点此更换）" : "📂 已有 SU/Enscape 通道图？点此导入叠加";
+      btnImp.addEventListener("click", () => loadIdMapViaDialog());
+      row.appendChild(btnImp);
+      modeExtraPanel.appendChild(desc);
+      modeExtraPanel.appendChild(row);
+    }
+  }
+
+  updateSendButtonLabel();
+}
+
+function setTaskMode(mode) {
+  if (!["edit", "cutout", "split", "segment"].includes(mode)) return;
+  state.taskMode = mode;
+  renderModeUI();
+  maybeAutoRecommendThinking();
+}
+
+function updateSubToolbar() {
+  if (!subToolbar) return;
+  const groups = {
+    polygon: subPoly,
+    brush: subBrush,
+    wand: subWand,
+    arrow: subArrow,
+    eyedropper: subEyedropper,
+  };
+  Object.values(groups).forEach((el) => el?.classList.remove("active"));
+
+  const showWandBecauseIdMap = Boolean(state.idMapImgEl) && state.tool === "wand";
+  const activeGroup = groups[state.tool] || (showWandBecauseIdMap ? subWand : null);
+  subToolbar.classList.toggle("open", Boolean(activeGroup && state.imgEl));
+  if (activeGroup) activeGroup.classList.add("active");
+
+  if (idMapControls) {
+    idMapControls.classList.toggle("active", Boolean(state.idMapImgEl));
+  }
+  if (btnWandSource) {
+    const usingId = state.wandSource === "idmap" && Boolean(state.idMapImgEl);
+    btnWandSource.textContent = usingId ? "源:通道" : "源:原图";
+    btnWandSource.classList.toggle("active", usingId);
+  }
+}
+
+function setTool(tool) {
+  if (state.tool === "polygon" && tool !== "polygon" && state.draftPolygon.length) {
+    state.draftPolygon = [];
+    state.cursorNorm = null;
+  }
+  state.tool = tool;
+  btnBoxTool.classList.toggle("active", tool === "box");
+  btnPolyTool?.classList.toggle("active", tool === "polygon");
+  btnBrushTool?.classList.toggle("active", tool === "brush");
+  btnWandTool?.classList.toggle("active", tool === "wand");
+  btnArrowTool?.classList.toggle("active", tool === "arrow");
+  btnPanTool.classList.toggle("active", tool === "pan");
+
+  if (tool === "pan") {
+    canvasWrap.style.cursor = "grab";
+  } else if (tool === "wand" || tool === "eyedropper") {
+    canvasWrap.style.cursor = "cell";
+  } else {
+    canvasWrap.style.cursor = "crosshair";
+  }
+  updateSubToolbar();
+  draw();
 }
 
 function resizeCanvas() {
@@ -317,10 +536,9 @@ function hitTestBox(clientX, clientY) {
   const py = clientY - rect.top;
   const handleR = 10;
 
-  // Check corners of selected box first
   if (state.selectedUid != null) {
     const sel = state.boxes.find((b) => b.uid === state.selectedUid);
-    if (sel) {
+    if (sel && (sel.shape || "rect") === "rect") {
       const p1 = normToCanvas(sel.x1, sel.y1);
       const p2 = normToCanvas(sel.x2, sel.y2);
       const corners = [
@@ -337,16 +555,104 @@ function hitTestBox(clientX, clientY) {
     }
   }
 
-  // Check box bodies from top-most to bottom-most
+  const normPt = clientToNorm(clientX, clientY);
   for (let i = state.boxes.length - 1; i >= 0; i--) {
     const b = state.boxes[i];
-    const p1 = normToCanvas(b.x1, b.y1);
-    const p2 = normToCanvas(b.x2, b.y2);
-    if (px >= p1.x && px <= p2.x && py >= p1.y && py <= p2.y) {
-      return { box: b, mode: "move", corner: null };
+    if (hitTestRegion(b, normPt.x, normPt.y)) {
+      return { box: b, mode: (b.shape || "rect") === "rect" ? "move" : "select", corner: null };
     }
   }
   return null;
+}
+
+function drawCanvasArrow(fx, fy, tx, ty, colorHex, idxLabel) {
+  const dx = tx - fx;
+  const dy = ty - fy;
+  const len = Math.hypot(dx, dy);
+  if (len < 6) return;
+  const ux = dx / len;
+  const uy = dy / len;
+  const headLen = Math.max(12, Math.min(22, len * 0.28));
+  const headW = headLen * 0.55;
+  const bx = tx - ux * headLen;
+  const by = ty - uy * headLen;
+  const px = -uy * headW;
+  const py = ux * headW;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(fx, fy);
+  ctx.lineTo(tx - ux * headLen * 0.6, ty - uy * headLen * 0.6);
+  ctx.strokeStyle = "rgba(255,255,255,0.92)";
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.strokeStyle = colorHex;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(tx, ty);
+  ctx.lineTo(bx + px, by + py);
+  ctx.lineTo(bx - px, by - py);
+  ctx.closePath();
+  ctx.fillStyle = colorHex;
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(fx, fy, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = colorHex;
+  ctx.fill();
+  ctx.stroke();
+
+  if (idxLabel) {
+    const mx = (fx + tx) / 2;
+    const my = (fy + ty) / 2 - 10;
+    ctx.font = "700 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+    ctx.lineWidth = 3;
+    ctx.strokeText(idxLabel, mx, my);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(idxLabel, mx, my);
+  }
+  ctx.restore();
+}
+
+function drawBrushPreviewStrokes(strokes, colorHex, fillAlpha = 0.28) {
+  if (!strokes?.length || !state.imgEl) return;
+  const minImgDim = Math.min(state.imgEl.naturalWidth, state.imgEl.naturalHeight);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const st of strokes) {
+    const pts = st.points || [];
+    if (!pts.length) continue;
+    const radCanvas = Math.max(2, (st.radius || 0.025) * minImgDim * state.scale);
+    ctx.strokeStyle = colorHex;
+    ctx.fillStyle = colorHex;
+    ctx.globalAlpha = fillAlpha;
+    if (pts.length === 1) {
+      const cp = normToCanvas(pts[0][0], pts[0][1]);
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, radCanvas, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      pts.forEach((pt, idx) => {
+        const cp = normToCanvas(pt[0], pt[1]);
+        if (idx === 0) ctx.moveTo(cp.x, cp.y);
+        else ctx.lineTo(cp.x, cp.y);
+      });
+      ctx.lineWidth = radCanvas * 2;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 function draw() {
@@ -367,7 +673,6 @@ function draw() {
   const drawW = activeImg.naturalWidth * state.scale;
   const drawH = activeImg.naturalHeight * state.scale;
 
-  // Subtle drop shadow behind image
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.28)";
   ctx.shadowBlur = 18;
@@ -378,7 +683,14 @@ function draw() {
 
   ctx.drawImage(activeImg, state.offsetX, state.offsetY, drawW, drawH);
 
-  // If comparing base image, show a pill banner and hide boxes
+  // Overlay Material ID / Segmentation map if loaded
+  if (!state.comparingBase && state.idMapImgEl && state.idMapOpacity > 0) {
+    ctx.save();
+    ctx.globalAlpha = state.idMapOpacity;
+    ctx.drawImage(state.idMapImgEl, state.offsetX, state.offsetY, drawW, drawH);
+    ctx.restore();
+  }
+
   if (state.comparingBase && state.baseImgEl) {
     ctx.save();
     ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
@@ -398,27 +710,93 @@ function draw() {
     return;
   }
 
-  // Draw all boxes
+  // Render committed regions
   state.boxes.forEach((b, idx) => {
     const col = getBoxColor(idx);
     const isSel = b.uid === state.selectedUid;
+    const shape = b.shape || "rect";
     const p1 = normToCanvas(b.x1, b.y1);
     const p2 = normToCanvas(b.x2, b.y2);
-    const bw = p2.x - p1.x;
-    const bh = p2.y - p1.y;
+    let badgeAnchor = { x: p1.x, y: p1.y };
 
     ctx.save();
-    ctx.fillStyle = isSel ? col.activeFill : col.fill;
-    ctx.fillRect(p1.x, p1.y, bw, bh);
+    if (shape === "polygon" && b.points?.length >= 3) {
+      const cPts = b.points.map((pt) => normToCanvas(pt[0], pt[1]));
+      badgeAnchor = cPts[0];
+      ctx.beginPath();
+      cPts.forEach((cp, i) => (i === 0 ? ctx.moveTo(cp.x, cp.y) : ctx.lineTo(cp.x, cp.y)));
+      ctx.closePath();
+      ctx.fillStyle = isSel ? col.activeFill : col.fill;
+      ctx.fill();
+      ctx.strokeStyle = col.hex;
+      ctx.lineWidth = isSel ? 2.6 : 2;
+      ctx.stroke();
 
-    ctx.strokeStyle = col.hex;
-    ctx.lineWidth = isSel ? 2.5 : 2;
-    ctx.strokeRect(p1.x, p1.y, bw, bh);
+      if (isSel) {
+        cPts.forEach((cp) => {
+          ctx.beginPath();
+          ctx.arc(cp.x, cp.y, 4, 0, Math.PI * 2);
+          ctx.fillStyle = "#fff";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = col.hex;
+          ctx.stroke();
+        });
+      }
+    } else if (shape === "brush") {
+      drawBrushPreviewStrokes(b.strokes || [], col.hex, isSel ? 0.42 : 0.3);
+      if (isSel) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = col.hex;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
+        ctx.setLineDash([]);
+      }
+    } else if (shape === "wand" && b._overlayCanvas) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = isSel ? 0.95 : 0.8;
+      ctx.drawImage(b._overlayCanvas, state.offsetX, state.offsetY, drawW, drawH);
+      ctx.restore();
+      if (isSel) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = col.hex;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
+        ctx.setLineDash([]);
+      }
+    } else {
+      const bw = p2.x - p1.x;
+      const bh = p2.y - p1.y;
+      ctx.fillStyle = isSel ? col.activeFill : col.fill;
+      ctx.fillRect(p1.x, p1.y, bw, bh);
+      ctx.strokeStyle = col.hex;
+      ctx.lineWidth = isSel ? 2.5 : 2;
+      ctx.strokeRect(p1.x, p1.y, bw, bh);
 
-    // Number badge at top-left
+      if (isSel) {
+        const handles = [
+          [p1.x, p1.y],
+          [p2.x, p1.y],
+          [p1.x, p2.y],
+          [p2.x, p2.y],
+        ];
+        for (const [hx, hy] of handles) {
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = col.hex;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Number badge
     const r = 12;
-    const bx = Math.min(state.offsetX + drawW - r - 2, Math.max(state.offsetX + r + 2, p1.x + r));
-    const by = Math.min(state.offsetY + drawH - r - 2, Math.max(state.offsetY + r + 2, p1.y + r));
+    const bx = Math.min(state.offsetX + drawW - r - 2, Math.max(state.offsetX + r + 2, badgeAnchor.x + r));
+    const by = Math.min(state.offsetY + drawH - r - 2, Math.max(state.offsetY + r + 2, badgeAnchor.y + r));
     ctx.beginPath();
     ctx.arc(bx, by, r, 0, Math.PI * 2);
     ctx.fillStyle = col.hex;
@@ -433,43 +811,97 @@ function draw() {
     ctx.textBaseline = "middle";
     ctx.fillText(String(idx + 1), bx, by + 0.5);
 
-    // Resize handles for selected box
-    if (isSel) {
-      const handles = [
-        [p1.x, p1.y],
-        [p2.x, p1.y],
-        [p1.x, p2.y],
-        [p2.x, p2.y],
-      ];
-      for (const [hx, hy] of handles) {
-        ctx.beginPath();
-        ctx.arc(hx, hy, 5, 0, Math.PI * 2);
-        ctx.fillStyle = "#ffffff";
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = col.hex;
-        ctx.stroke();
-      }
+    if (b.arrow) {
+      const af = normToCanvas(b.arrow.fromX, b.arrow.fromY);
+      const at = normToCanvas(b.arrow.toX, b.arrow.toY);
+      drawCanvasArrow(af.x, af.y, at.x, at.y, col.hex, `${idx + 1}→`);
     }
     ctx.restore();
   });
 
-  // Draw draft box while dragging
+  // Draft previews
+  const nextCol = getBoxColor(state.boxes.length);
   if (state.draftBox) {
-    const col = getBoxColor(state.boxes.length);
     const p1 = normToCanvas(Math.min(state.draftBox.x1, state.draftBox.x2), Math.min(state.draftBox.y1, state.draftBox.y2));
     const p2 = normToCanvas(Math.max(state.draftBox.x1, state.draftBox.x2), Math.max(state.draftBox.y1, state.draftBox.y2));
     ctx.save();
-    ctx.fillStyle = col.activeFill;
+    ctx.fillStyle = nextCol.activeFill;
     ctx.fillRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
     ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = col.hex;
+    ctx.strokeStyle = nextCol.hex;
     ctx.lineWidth = 2;
     ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
     ctx.restore();
   }
 
+  if (state.draftPolygon.length > 0) {
+    const cPts = state.draftPolygon.map((pt) => normToCanvas(pt[0], pt[1]));
+    ctx.save();
+    ctx.beginPath();
+    cPts.forEach((cp, i) => (i === 0 ? ctx.moveTo(cp.x, cp.y) : ctx.lineTo(cp.x, cp.y)));
+    if (state.cursorNorm) {
+      const curC = normToCanvas(state.cursorNorm.x, state.cursorNorm.y);
+      ctx.lineTo(curC.x, curC.y);
+    }
+    ctx.strokeStyle = nextCol.hex;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    cPts.forEach((cp, idx) => {
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, idx === 0 && cPts.length >= 3 ? 7 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = idx === 0 && cPts.length >= 3 ? nextCol.hex : "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = idx === 0 && cPts.length >= 3 ? "#ffffff" : nextCol.hex;
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  if (state.draftStroke) {
+    drawBrushPreviewStrokes([state.draftStroke], nextCol.hex, 0.45);
+  }
+
+  if (state.draftArrow) {
+    const af = normToCanvas(state.draftArrow.fromX, state.draftArrow.fromY);
+    const at = normToCanvas(state.draftArrow.toX, state.draftArrow.toY);
+    const bIdx = state.boxes.findIndex((b) => b.uid === state.draftArrow.boxUid);
+    const col = getBoxColor(bIdx >= 0 ? bIdx : 0);
+    drawCanvasArrow(af.x, af.y, at.x, at.y, col.hex, bIdx >= 0 ? `${bIdx + 1}→` : "");
+  }
+
   ctx.restore();
+}
+
+function finalizePolygon() {
+  if (state.draftPolygon.length < 3) {
+    showToast("多边形至少需要 3 个顶点", "warn", 1800);
+    return;
+  }
+  const points = state.draftPolygon.map((pt) => [clamp01(pt[0]), clamp01(pt[1])]);
+  state.draftPolygon = [];
+  state.cursorNorm = null;
+  const bbox = computeRegionBbox({ shape: "polygon", points });
+  if (bbox.x2 - bbox.x1 < 0.005 || bbox.y2 - bbox.y1 < 0.005) return;
+  const uid = state.nextUid++;
+  state.boxes.push({
+    uid,
+    shape: "polygon",
+    ...bbox,
+    points,
+    hexColor: "",
+    arrow: null,
+    tag: "",
+    instruction: "",
+  });
+  state.selectedUid = uid;
+  renderBoxList(uid);
+  renderLexiconHeader();
+  maybeAutoRecommendThinking();
+  draw();
 }
 
 function renderBoxList(focusUid = null) {
@@ -478,10 +910,16 @@ function renderBoxList(focusUid = null) {
   btnClear.disabled = state.boxes.length === 0;
 
   if (state.boxes.length === 0) {
+    const emptyHint =
+      state.taskMode === "segment"
+        ? "当前为「生成通道图」模式，无需画框，点击下方蓝色按钮即可直接生成！"
+        : state.taskMode === "split"
+        ? "可不画框直接整图拆层，或在左侧用框选/多边形标出需要重点单独拆出的物体。"
+        : "用顶部工具（框选 / 多边形 / 画笔 / 魔棒）标注区域后在此填写要求";
     boxList.innerHTML = `
       <div class="empty-boxes">
-        <div class="empty-boxes-title">在图片画布上按住左键拖拽框选</div>
-        <div class="empty-boxes-sub">画出半透明编号框（1、2、3…）后在此写修改要求，支持滚轮缩放与空格平移</div>
+        <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : "在左侧图片上标注修改区域"}</div>
+        <div class="empty-boxes-sub">${emptyHint}</div>
       </div>
     `;
     return;
@@ -491,8 +929,13 @@ function renderBoxList(focusUid = null) {
   state.boxes.forEach((b, idx) => {
     const col = getBoxColor(idx);
     const isSel = b.uid === state.selectedUid;
+    const shape = b.shape || "rect";
     const pw = Math.round((b.x2 - b.x1) * state.origWidth);
     const ph = Math.round((b.y2 - b.y1) * state.origHeight);
+    const metaText =
+      shape === "wand" && b.wandMeta?.colorHex
+        ? `${b.wandMeta.colorHex} · ${pw}×${ph}`
+        : `${pw}×${ph} px`;
 
     const card = document.createElement("div");
     card.className = `box-card${isSel ? " selected" : ""}`;
@@ -504,8 +947,9 @@ function renderBoxList(focusUid = null) {
     header.innerHTML = `
       <span class="box-num" style="background:${col.hex}">${idx + 1}</span>
       <span class="box-title">区域 ${idx + 1}</span>
-      <span class="box-meta">${pw}×${ph} px</span>
-      <button type="button" class="icon-btn danger" title="删除此框" data-del="${b.uid}">×</button>
+      <span class="box-shape-badge">${SHAPE_LABELS[shape] || "框选"}</span>
+      <span class="box-meta">${metaText}</span>
+      <button type="button" class="icon-btn danger" title="删除此区域" data-del="${b.uid}">×</button>
     `;
     header.addEventListener("click", (e) => {
       if (e.target.closest("[data-del]")) return;
@@ -516,6 +960,91 @@ function renderBoxList(focusUid = null) {
     header.querySelector("[data-del]").addEventListener("click", () => {
       deleteBox(b.uid);
     });
+
+    // Color HEX + Eyedropper + Arrow badges row
+    const toolsRow = document.createElement("div");
+    toolsRow.className = "box-tools-row";
+
+    const hexWrap = document.createElement("div");
+    hexWrap.className = "hex-picker-wrap";
+    hexWrap.title = "指定精确 HEX 色号（如克莱因蓝 #002FA7 换沙发/墙漆）";
+
+    const swatch = document.createElement("input");
+    swatch.type = "color";
+    swatch.className = "hex-swatch";
+    swatch.value = /^#[0-9A-Fa-f]{6}$/.test(b.hexColor || "") ? b.hexColor : "#002FA7";
+
+    const hexInput = document.createElement("input");
+    hexInput.type = "text";
+    hexInput.className = "hex-text";
+    hexInput.placeholder = "#色号可选";
+    hexInput.maxLength = 7;
+    hexInput.value = b.hexColor || "";
+
+    const eyeBtn = document.createElement("button");
+    eyeBtn.type = "button";
+    eyeBtn.className = "mini-btn";
+    eyeBtn.textContent = "吸色";
+    eyeBtn.title = "点击后在图片上吸取真实像素 HEX 颜色";
+    eyeBtn.addEventListener("click", () => {
+      if (!state.imgEl) return;
+      state.prevToolBeforeEyedropper = state.tool === "eyedropper" ? state.prevToolBeforeEyedropper : state.tool;
+      state.eyedropperTargetUid = b.uid;
+      state.selectedUid = b.uid;
+      setTool("eyedropper");
+      showToast("请在图片上点击吸取颜色", "info", 2000);
+    });
+
+    swatch.addEventListener("input", () => {
+      b.hexColor = swatch.value.toUpperCase();
+      hexInput.value = b.hexColor;
+      maybeAutoRecommendThinking();
+    });
+    hexInput.addEventListener("change", () => {
+      let v = hexInput.value.trim().toUpperCase();
+      if (v && !v.startsWith("#")) v = "#" + v;
+      if (/^#[0-9A-F]{6}$/.test(v)) {
+        b.hexColor = v;
+        swatch.value = v;
+        hexInput.value = v;
+        maybeAutoRecommendThinking();
+      } else if (!v) {
+        b.hexColor = "";
+      } else {
+        showToast("HEX 色号格式如 #002FA7", "warn", 1800);
+        hexInput.value = b.hexColor || "";
+      }
+    });
+
+    hexWrap.appendChild(swatch);
+    hexWrap.appendChild(hexInput);
+    hexWrap.appendChild(eyeBtn);
+    if (b.hexColor) {
+      const clrHex = document.createElement("button");
+      clrHex.type = "button";
+      clrHex.className = "mini-btn";
+      clrHex.style.border = "none";
+      clrHex.textContent = "×";
+      clrHex.title = "清除色号";
+      clrHex.addEventListener("click", () => {
+        b.hexColor = "";
+        renderBoxList();
+      });
+      hexWrap.appendChild(clrHex);
+    }
+    toolsRow.appendChild(hexWrap);
+
+    if (b.arrow) {
+      const arrowBadge = document.createElement("span");
+      arrowBadge.className = "arrow-badge";
+      arrowBadge.innerHTML = `↗ 已绑定移动箭头 <button type="button" class="ref-chip-del" title="清除移动箭头">×</button>`;
+      arrowBadge.querySelector("button").addEventListener("click", () => {
+        b.arrow = null;
+        renderBoxList();
+        draw();
+      });
+      toolsRow.appendChild(arrowBadge);
+    }
 
     const tagsRow = document.createElement("div");
     tagsRow.className = "tag-row";
@@ -551,7 +1080,7 @@ function renderBoxList(focusUid = null) {
     const ta = document.createElement("textarea");
     ta.className = "box-input";
     ta.rows = 2;
-    ta.placeholder = `输入区域 ${idx + 1} 的修改要求（如：换成天然亚光洞石 / 删掉黑车 / 灯带改为3000K暖光）`;
+    ta.placeholder = `输入区域 ${idx + 1} 的修改要求（如：换成天然亚光洞石 / 删掉黑车 / 移到箭头位置）`;
     ta.value = b.instruction || "";
     ta.addEventListener("focus", () => {
       if (state.selectedUid !== b.uid) {
@@ -567,6 +1096,7 @@ function renderBoxList(focusUid = null) {
     });
 
     card.appendChild(header);
+    card.appendChild(toolsRow);
     card.appendChild(tagsRow);
     card.appendChild(ta);
     boxList.appendChild(card);
@@ -682,17 +1212,10 @@ function renderLexicon() {
     chip.type = "button";
     chip.className = "lex-chip";
     chip.textContent = item.label || item.en;
-    chip.title = `${item.label}\n${item.en}\n点击填入${state.lexTarget === "global" ? "整图说明" : "当前选中框/整图"}`;
+    chip.title = `${item.label}\n${item.en}\n点击填入${state.lexTarget === "global" ? "整图说明" : "当前选中区域/整图"}`;
     chip.addEventListener("click", () => insertLexiconItem(item));
     lexGrid.appendChild(chip);
   });
-}
-
-function setTool(tool) {
-  state.tool = tool;
-  btnBoxTool.classList.toggle("active", tool === "box");
-  btnPanTool.classList.toggle("active", tool === "pan");
-  canvasWrap.style.cursor = tool === "pan" ? "grab" : "crosshair";
 }
 
 function loadImageElement(dataUrl) {
@@ -723,13 +1246,23 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.origWidth = data.origWidth;
     state.origHeight = data.origHeight;
     state.imgEl = imgEl;
+    state.imgDataCache = extractImageData(imgEl);
     state.boxes = [];
+    state.draftPolygon = [];
+    state.draftStroke = null;
+    state.draftArrow = null;
     state.selectedUid = null;
     state.refImages = [];
+    state.idMapPath = "";
+    state.idMapImgEl = null;
+    state.idMapDataCache = null;
+    state.wandSource = "image";
     state.thinkingTouched = false;
     state.autoHighNotified = false;
     if (thinkingSelect) thinkingSelect.value = "auto";
     renderRefChips();
+    renderModeUI();
+    updateSubToolbar();
     state.comparingBase = false;
     state.baseImgEl = null;
     state.baseImagePath = baseImagePath || "";
@@ -745,7 +1278,6 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     emptyState.style.display = "none";
     directPathInput.value = data.path;
 
-    // Optional preload base HD image for hold-to-compare
     if (baseImagePath && baseImagePath.toLowerCase() !== data.path.toLowerCase()) {
       btnCompare.style.display = "inline-flex";
       app
@@ -772,6 +1304,54 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     showToast(`已载入 ${data.name}（${data.origWidth}×${data.origHeight}）`, "success", 2200);
   } catch (err) {
     showToast(`加载失败: ${err.message || err}`, "error", 4500);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function loadIdMapViaDialog() {
+  if (!state.imgEl || state.busy) return;
+  setBusy(true, "正在选择材质通道图 / 分割图...");
+  try {
+    const pickRes = await app.callServerTool({
+      name: "app_pick_file",
+      arguments: { initialDir: state.projectDir || "" },
+    });
+    const pickData = pickRes.structuredContent || {};
+    if (!pickData.ok) {
+      showToast(pickData.error || "无法打开选图窗口", "error", 4000);
+      return;
+    }
+    if (pickData.cancelled || !pickData.path) return;
+
+    const loadRes = await app.callServerTool({
+      name: "app_load_image",
+      arguments: { imagePath: pickData.path, maxEdge: 1600 },
+    });
+    const ld = loadRes.structuredContent || {};
+    if (!ld.ok || !ld.dataUrl) {
+      showToast(ld.error || "通道图加载失败", "error", 4000);
+      return;
+    }
+    const idImg = await loadImageElement(ld.dataUrl);
+    state.idMapPath = ld.path;
+    state.idMapImgEl = idImg;
+    const refW = state.imgDataCache?.width || state.imgEl.naturalWidth;
+    const refH = state.imgDataCache?.height || state.imgEl.naturalHeight;
+    state.idMapDataCache = extractImageData(idImg, refW, refH);
+    state.wandSource = "idmap";
+    // Recommend clean tolerance & global same-color for Material ID maps
+    state.wandTolerance = 10;
+    if (wandTolRange) wandTolRange.value = "10";
+    if (wandTolVal) wandTolVal.textContent = "10";
+    state.wandContiguous = false;
+    if (wandGlobalCheck) wandGlobalCheck.checked = true;
+
+    setTool("wand");
+    renderModeUI();
+    showToast(`已叠加通道图并切到「魔棒（全局同色）」：点击任意色块即可一键全选同材质！`, "success", 3600);
+  } catch (err) {
+    showToast(`载入通道图失败: ${err?.message || err}`, "error", 4000);
   } finally {
     setBusy(false);
   }
@@ -952,29 +1532,48 @@ async function exportAndDispatch(copyOnly = false) {
     return;
   }
   const globalNote = globalNoteInput.value.trim();
-  if (state.boxes.length === 0 && !globalNote) {
-    showToast("请先在图片上框选至少一个区域，或在下方填写整图修改说明", "error", 3600);
+  if ((state.taskMode === "edit" || state.taskMode === "cutout") && state.boxes.length === 0 && !globalNote) {
+    showToast("请先在图片上标注至少一个区域，或在下方填写整图补充说明", "error", 3600);
     return;
   }
 
-  setBusy(true, "正在生成红框标号图与坐标...");
+  setBusy(true, "正在渲染指引图与原图黑白蒙版...");
   try {
+    const effectiveStyle =
+      state.taskMode !== "edit" && stylePresetSelect.value === "auto" ? "raw" : stylePresetSelect.value;
+    const effectiveThinking =
+      state.taskMode !== "edit" && (!thinkingSelect || thinkingSelect.value === "auto")
+        ? "high"
+        : thinkingSelect
+        ? thinkingSelect.value
+        : "auto";
+
     const res = await app.callServerTool({
       name: "app_export_annotations",
       arguments: {
         imagePath: state.imagePath,
         baseImagePath: state.baseImagePath || undefined,
-        refImagePaths: state.refImages.map((r) => r.path),
+        idMapPath: state.idMapPath || undefined,
+        taskMode: state.taskMode,
+        splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
+        refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
         globalNote,
         sizeTier: sizeTierSelect.value,
-        thinkingLevel: thinkingSelect ? thinkingSelect.value : "auto",
-        stylePreset: stylePresetSelect.value,
-        restoreComposite: restoreCheck.checked,
+        thinkingLevel: effectiveThinking,
+        stylePreset: effectiveStyle,
+        restoreComposite: state.taskMode === "edit" ? restoreCheck.checked : false,
         boxes: state.boxes.map((b) => ({
           x1: b.x1,
           y1: b.y1,
           x2: b.x2,
           y2: b.y2,
+          shape: b.shape || "rect",
+          points: b.shape === "polygon" ? b.points : undefined,
+          strokes: b.shape === "brush" ? b.strokes : undefined,
+          maskDataUrl: b.shape === "wand" ? b.maskDataUrl : undefined,
+          wandMeta: b.shape === "wand" ? b.wandMeta : undefined,
+          arrow: b.arrow || undefined,
+          hexColor: b.hexColor || undefined,
           tag: b.tag || "",
           instruction: b.instruction || "",
         })),
@@ -994,9 +1593,15 @@ async function exportAndDispatch(copyOnly = false) {
       });
       if (msgRes?.isError) {
         await copyTextFallback(data.message);
-        showToast("已保存标号图；自动发送被拦截，指令已复制到剪贴板，请直接粘贴发送。", "warn", 5000);
+        showToast("已保存标注与黑白蒙版；自动发送被拦截，指令已复制到剪贴板。", "warn", 5000);
       } else {
-        showToast(`已发送 ${data.boxCount} 处框选修改到对话，AI 即将开始出图！`, "success", 4200);
+        showToast(
+          state.taskMode === "edit"
+            ? `已发送 ${data.boxCount} 处标注（含黑白蒙版）到对话，AI 即将出图！`
+            : `已发送「${state.taskMode}」任务到对话，AI 即将开始生成！`,
+          "success",
+          4200
+        );
       }
     } else {
       const copied = await copyTextFallback(data.message);
@@ -1009,8 +1614,8 @@ async function exportAndDispatch(copyOnly = false) {
       }
       showToast(
         copied
-          ? `已保存标号图并复制改图指令（${data.boxCount} 个区域），可直接粘贴到对话！`
-          : `已保存标号图：${data.annotatedImagePath}`,
+          ? `已保存标注图/黑白蒙版并复制指令（${data.boxCount} 个区域），可直接粘贴到对话！`
+          : `已导出至：${data.annotationJsonPath}`,
         "success",
         4500
       );
@@ -1043,8 +1648,97 @@ async function copyTextFallback(text) {
   }
 }
 
+function handleMagicWandClick(nx, ny, addToExisting) {
+  const useIdMap = state.wandSource === "idmap" && state.idMapDataCache;
+  const imgData = useIdMap ? state.idMapDataCache : state.imgDataCache;
+  if (!imgData) {
+    showToast("图像像素尚未就绪，请稍候再试", "warn", 2000);
+    return;
+  }
+  const existingBox = addToExisting
+    ? state.boxes.find((b) => b.uid === state.selectedUid && b.shape === "wand")
+    : null;
+  const result = magicWandSelect(imgData, nx, ny, {
+    tolerance: state.wandTolerance,
+    contiguous: state.wandContiguous,
+    existingMask: existingBox?._mask || null,
+  });
+  if (!result || result.pixelCount < 16) {
+    showToast("选中像素过少，请适当调大容差或换个位置点选", "warn", 2200);
+    return;
+  }
+
+  const maskDataUrl = maskToBinaryDataUrl(result.mask, result.width, result.height);
+  if (existingBox) {
+    const idx = state.boxes.indexOf(existingBox);
+    const col = getBoxColor(idx);
+    existingBox._mask = result.mask;
+    existingBox._maskWidth = result.width;
+    existingBox._maskHeight = result.height;
+    existingBox._overlayCanvas = maskToColoredCanvas(result.mask, result.width, result.height, col.rgb);
+    existingBox.maskDataUrl = maskDataUrl;
+    existingBox.x1 = result.bbox.x1;
+    existingBox.y1 = result.bbox.y1;
+    existingBox.x2 = result.bbox.x2;
+    existingBox.y2 = result.bbox.y2;
+    existingBox.wandMeta = {
+      source: useIdMap ? "idmap" : "image",
+      colorHex: result.colorHex,
+      tolerance: state.wandTolerance,
+      contiguous: state.wandContiguous,
+    };
+    renderBoxList();
+    draw();
+    showToast(`已加选同色区到区域 ${idx + 1}（${result.pixelCount} px）`, "success", 1800);
+  } else {
+    const uid = state.nextUid++;
+    const col = getBoxColor(state.boxes.length);
+    const overlayCanvas = maskToColoredCanvas(result.mask, result.width, result.height, col.rgb);
+    state.boxes.push({
+      uid,
+      shape: "wand",
+      ...result.bbox,
+      _mask: result.mask,
+      _maskWidth: result.width,
+      _maskHeight: result.height,
+      _overlayCanvas: overlayCanvas,
+      maskDataUrl,
+      wandMeta: {
+        source: useIdMap ? "idmap" : "image",
+        colorHex: result.colorHex,
+        tolerance: state.wandTolerance,
+        contiguous: state.wandContiguous,
+      },
+      hexColor: "",
+      arrow: null,
+      tag: "",
+      instruction: "",
+    });
+    state.selectedUid = uid;
+    renderBoxList(uid);
+    renderLexiconHeader();
+    maybeAutoRecommendThinking();
+    draw();
+  }
+}
+
 // Canvas mouse interactions
-canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (state.tool === "polygon" && state.draftPolygon.length) {
+    state.draftPolygon = [];
+    state.cursorNorm = null;
+    draw();
+    showToast("已取消当前多边形草稿", "info", 1400);
+  }
+});
+
+canvas.addEventListener("dblclick", (e) => {
+  if (state.tool === "polygon" && state.draftPolygon.length >= 3) {
+    e.preventDefault();
+    finalizePolygon();
+  }
+});
 
 canvas.addEventListener("pointerdown", (e) => {
   if (!state.imgEl) return;
@@ -1061,22 +1755,81 @@ canvas.addEventListener("pointerdown", (e) => {
 
   if (e.button !== 0) return;
 
-  const hit = hitTestBox(e.clientX, e.clientY);
-  if (hit) {
-    state.selectedUid = hit.box.uid;
-    state.dragMode = hit.mode;
-    state.resizeCorner = hit.corner;
-    state.dragStartImg = clientToNorm(e.clientX, e.clientY);
-    state.dragOrigBox = { ...hit.box };
+  const pt = clientToNorm(e.clientX, e.clientY);
+  const nx = clamp01(pt.x);
+  const ny = clamp01(pt.y);
+
+  // Temporary canvas eyedropper
+  if (state.tool === "eyedropper") {
+    const pickedHex = sampleHexAt(state.imgDataCache, nx, ny);
+    const target = state.boxes.find((b) => b.uid === state.eyedropperTargetUid);
+    if (target && pickedHex) {
+      target.hexColor = pickedHex;
+      renderBoxList();
+      maybeAutoRecommendThinking();
+      showToast(`已吸取原图色号：${pickedHex}`, "success", 2000);
+    }
+    setTool(state.prevToolBeforeEyedropper || "box");
+    return;
+  }
+
+  if (state.tool === "polygon") {
+    if (state.draftPolygon.length >= 3) {
+      const firstC = normToCanvas(state.draftPolygon[0][0], state.draftPolygon[0][1]);
+      const rect = canvasWrap.getBoundingClientRect();
+      if (Math.hypot(e.clientX - rect.left - firstC.x, e.clientY - rect.top - firstC.y) <= 13) {
+        finalizePolygon();
+        return;
+      }
+    }
+    state.draftPolygon.push([nx, ny]);
+    state.cursorNorm = { x: nx, y: ny };
+    draw();
+    return;
+  }
+
+  if (state.tool === "brush") {
+    state.dragMode = "brush";
+    state.draftStroke = { points: [[nx, ny]], radius: getNormalizedBrushRadius() };
+    draw();
+    return;
+  }
+
+  if (state.tool === "wand") {
+    handleMagicWandClick(nx, ny, e.shiftKey);
+    return;
+  }
+
+  if (state.tool === "arrow") {
+    const hit = hitTestBox(e.clientX, e.clientY);
+    let targetBox = hit?.box || state.boxes.find((b) => b.uid === state.selectedUid) || state.boxes[state.boxes.length - 1];
+    if (!targetBox) {
+      showToast("请先用框选/画笔/魔棒标出要移动的物件区域，再画箭头", "warn", 2600);
+      return;
+    }
+    state.selectedUid = targetBox.uid;
+    state.dragMode = "arrow";
+    state.draftArrow = { boxUid: targetBox.uid, fromX: nx, fromY: ny, toX: nx, toY: ny };
     renderBoxList();
     draw();
     return;
   }
 
-  // Start drawing a new semi-transparent box
-  const pt = clientToNorm(e.clientX, e.clientY);
-  const nx = clamp01(pt.x);
-  const ny = clamp01(pt.y);
+  // Default "box" tool
+  const hit = hitTestBox(e.clientX, e.clientY);
+  if (hit) {
+    state.selectedUid = hit.box.uid;
+    if (hit.mode === "move" || hit.mode === "resize") {
+      state.dragMode = hit.mode;
+      state.resizeCorner = hit.corner;
+      state.dragStartImg = pt;
+      state.dragOrigBox = { ...hit.box };
+    }
+    renderBoxList();
+    draw();
+    return;
+  }
+
   state.dragMode = "create";
   state.draftBox = { x1: nx, y1: ny, x2: nx, y2: ny };
   draw();
@@ -1086,9 +1839,17 @@ canvas.addEventListener("pointermove", (e) => {
   if (!state.imgEl) return;
 
   if (!state.dragMode) {
+    if (state.tool === "polygon" && state.draftPolygon.length > 0) {
+      const pt = clientToNorm(e.clientX, e.clientY);
+      state.cursorNorm = { x: clamp01(pt.x), y: clamp01(pt.y) };
+      draw();
+      return;
+    }
     if (state.tool === "pan" || state.spaceHeld) {
       canvasWrap.style.cursor = "grab";
-    } else {
+    } else if (state.tool === "wand" || state.tool === "eyedropper") {
+      canvasWrap.style.cursor = "cell";
+    } else if (state.tool === "box") {
       const hit = hitTestBox(e.clientX, e.clientY);
       if (hit?.mode === "resize") {
         canvasWrap.style.cursor = hit.corner === "tl" || hit.corner === "br" ? "nwse-resize" : "nesw-resize";
@@ -1097,6 +1858,8 @@ canvas.addEventListener("pointermove", (e) => {
       } else {
         canvasWrap.style.cursor = "crosshair";
       }
+    } else {
+      canvasWrap.style.cursor = "crosshair";
     }
     return;
   }
@@ -1109,9 +1872,29 @@ canvas.addEventListener("pointermove", (e) => {
   }
 
   const pt = clientToNorm(e.clientX, e.clientY);
+  const nx = clamp01(pt.x);
+  const ny = clamp01(pt.y);
+
+  if (state.dragMode === "brush" && state.draftStroke) {
+    const pts = state.draftStroke.points;
+    const last = pts[pts.length - 1];
+    if (Math.hypot(nx - last[0], ny - last[1]) >= 0.0025) {
+      pts.push([nx, ny]);
+      draw();
+    }
+    return;
+  }
+
+  if (state.dragMode === "arrow" && state.draftArrow) {
+    state.draftArrow.toX = nx;
+    state.draftArrow.toY = ny;
+    draw();
+    return;
+  }
+
   if (state.dragMode === "create" && state.draftBox) {
-    state.draftBox.x2 = clamp01(pt.x);
-    state.draftBox.y2 = clamp01(pt.y);
+    state.draftBox.x2 = nx;
+    state.draftBox.y2 = ny;
     draw();
     return;
   }
@@ -1123,8 +1906,8 @@ canvas.addEventListener("pointermove", (e) => {
     const dy = pt.y - state.dragStartImg.y;
     const w = state.dragOrigBox.x2 - state.dragOrigBox.x1;
     const h = state.dragOrigBox.y2 - state.dragOrigBox.y1;
-    let nx1 = Math.max(0, Math.min(1 - w, state.dragOrigBox.x1 + dx));
-    let ny1 = Math.max(0, Math.min(1 - h, state.dragOrigBox.y1 + dy));
+    const nx1 = Math.max(0, Math.min(1 - w, state.dragOrigBox.x1 + dx));
+    const ny1 = Math.max(0, Math.min(1 - h, state.dragOrigBox.y1 + dy));
     b.x1 = nx1;
     b.y1 = ny1;
     b.x2 = nx1 + w;
@@ -1136,8 +1919,6 @@ canvas.addEventListener("pointermove", (e) => {
   if (state.dragMode === "resize" && state.dragOrigBox) {
     const b = state.boxes.find((x) => x.uid === state.selectedUid);
     if (!b) return;
-    const nx = clamp01(pt.x);
-    const ny = clamp01(pt.y);
     let { x1, y1, x2, y2 } = state.dragOrigBox;
     if (state.resizeCorner.includes("l")) x1 = nx;
     if (state.resizeCorner.includes("r")) x2 = nx;
@@ -1160,22 +1941,68 @@ canvas.addEventListener("pointerup", (e) => {
     state.draftBox = null;
     if (x2 - x1 > 0.01 && y2 - y1 > 0.01) {
       const uid = state.nextUid++;
-      state.boxes.push({ uid, x1, y1, x2, y2, tag: "", instruction: "" });
+      state.boxes.push({ uid, shape: "rect", x1, y1, x2, y2, hexColor: "", arrow: null, tag: "", instruction: "" });
       state.selectedUid = uid;
       renderBoxList(uid);
       renderLexiconHeader();
       maybeAutoRecommendThinking();
     }
+  } else if (state.dragMode === "brush" && state.draftStroke) {
+    const stroke = state.draftStroke;
+    state.draftStroke = null;
+    const appendTarget = e.shiftKey
+      ? state.boxes.find((b) => b.uid === state.selectedUid && b.shape === "brush")
+      : null;
+    if (appendTarget) {
+      appendTarget.strokes.push(stroke);
+      const bbox = computeRegionBbox(appendTarget);
+      Object.assign(appendTarget, bbox);
+      renderBoxList();
+    } else {
+      const bbox = computeRegionBbox({ shape: "brush", strokes: [stroke] });
+      const uid = state.nextUid++;
+      state.boxes.push({
+        uid,
+        shape: "brush",
+        ...bbox,
+        strokes: [stroke],
+        hexColor: "",
+        arrow: null,
+        tag: "",
+        instruction: "",
+      });
+      state.selectedUid = uid;
+      renderBoxList(uid);
+      renderLexiconHeader();
+      maybeAutoRecommendThinking();
+    }
+  } else if (state.dragMode === "arrow" && state.draftArrow) {
+    const da = state.draftArrow;
+    state.draftArrow = null;
+    const targetBox = state.boxes.find((b) => b.uid === da.boxUid);
+    if (targetBox && Math.hypot(da.toX - da.fromX, da.toY - da.fromY) > 0.015) {
+      targetBox.arrow = { fromX: da.fromX, fromY: da.fromY, toX: da.toX, toY: da.toY };
+      renderBoxList();
+      maybeAutoRecommendThinking();
+      showToast("已绑定移动指引箭头", "success", 1600);
+    }
   } else if (state.dragMode === "move" || state.dragMode === "resize") {
     renderBoxList();
   }
+
   state.dragMode = null;
   state.resizeCorner = null;
   state.dragOrigBox = null;
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
   }
-  canvasWrap.style.cursor = state.tool === "pan" || state.spaceHeld ? "grab" : "crosshair";
+  if (state.tool === "pan" || state.spaceHeld) {
+    canvasWrap.style.cursor = "grab";
+  } else if (state.tool === "wand" || state.tool === "eyedropper") {
+    canvasWrap.style.cursor = "cell";
+  } else {
+    canvasWrap.style.cursor = "crosshair";
+  }
   draw();
 });
 
@@ -1196,6 +2023,22 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     state.spaceHeld = true;
     canvasWrap.style.cursor = "grab";
+  } else if (e.key === "Enter" && !inInput && state.tool === "polygon" && state.draftPolygon.length >= 3) {
+    e.preventDefault();
+    finalizePolygon();
+  } else if (e.key === "Escape" && !inInput) {
+    if (state.tool === "eyedropper") {
+      setTool(state.prevToolBeforeEyedropper || "box");
+    } else if (state.draftPolygon.length) {
+      state.draftPolygon = [];
+      state.cursorNorm = null;
+      draw();
+    }
+  } else if ((e.key === "[" || e.key === "]") && !inInput && state.tool === "brush") {
+    const delta = e.key === "[" ? -4 : 4;
+    state.brushRadiusPx = Math.max(8, Math.min(80, state.brushRadiusPx + delta));
+    if (brushSizeRange) brushSizeRange.value = String(state.brushRadiusPx);
+    if (brushSizeVal) brushSizeVal.textContent = `${state.brushRadiusPx}px`;
   } else if ((e.key === "Delete" || e.key === "Backspace") && !inInput && state.selectedUid != null) {
     e.preventDefault();
     deleteBox(state.selectedUid);
@@ -1205,13 +2048,83 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => {
   if (e.code === "Space") {
     state.spaceHeld = false;
-    canvasWrap.style.cursor = state.tool === "pan" ? "grab" : "crosshair";
+    if (state.tool === "pan") canvasWrap.style.cursor = "grab";
+    else if (state.tool === "wand" || state.tool === "eyedropper") canvasWrap.style.cursor = "cell";
+    else canvasWrap.style.cursor = "crosshair";
   }
 });
 
-// Toolbar button wiring
+// Toolbar & sub-toolbar wiring
 btnBoxTool.addEventListener("click", () => setTool("box"));
+btnPolyTool?.addEventListener("click", () => setTool("polygon"));
+btnBrushTool?.addEventListener("click", () => setTool("brush"));
+btnWandTool?.addEventListener("click", () => setTool("wand"));
+btnArrowTool?.addEventListener("click", () => setTool("arrow"));
 btnPanTool.addEventListener("click", () => setTool("pan"));
+
+$("btnPolyFinish")?.addEventListener("click", () => finalizePolygon());
+$("btnPolyCancel")?.addEventListener("click", () => {
+  state.draftPolygon = [];
+  state.cursorNorm = null;
+  draw();
+});
+$("btnCancelEyedropper")?.addEventListener("click", () => {
+  setTool(state.prevToolBeforeEyedropper || "box");
+});
+
+if (brushSizeRange) {
+  brushSizeRange.addEventListener("input", () => {
+    state.brushRadiusPx = Number(brushSizeRange.value) || 26;
+    if (brushSizeVal) brushSizeVal.textContent = `${state.brushRadiusPx}px`;
+  });
+}
+if (wandTolRange) {
+  wandTolRange.addEventListener("input", () => {
+    state.wandTolerance = Number(wandTolRange.value) || 0;
+    if (wandTolVal) wandTolVal.textContent = String(state.wandTolerance);
+  });
+}
+if (wandGlobalCheck) {
+  wandGlobalCheck.addEventListener("change", () => {
+    state.wandContiguous = !wandGlobalCheck.checked;
+  });
+}
+if (btnLoadIdMap) {
+  btnLoadIdMap.addEventListener("click", () => loadIdMapViaDialog());
+}
+if (btnWandSource) {
+  btnWandSource.addEventListener("click", () => {
+    if (!state.idMapDataCache) return;
+    state.wandSource = state.wandSource === "idmap" ? "image" : "idmap";
+    updateSubToolbar();
+    showToast(`魔棒采样已切到：${state.wandSource === "idmap" ? "材质通道图" : "原图"}`, "info", 1600);
+  });
+}
+if (idMapAlphaRange) {
+  idMapAlphaRange.addEventListener("input", () => {
+    state.idMapOpacity = (Number(idMapAlphaRange.value) || 0) / 100;
+    draw();
+  });
+}
+if (btnClearIdMap) {
+  btnClearIdMap.addEventListener("click", () => {
+    state.idMapPath = "";
+    state.idMapImgEl = null;
+    state.idMapDataCache = null;
+    state.wandSource = "image";
+    updateSubToolbar();
+    renderModeUI();
+    draw();
+    showToast("已移除叠加材质通道图", "info", 1600);
+  });
+}
+
+if (modeBar) {
+  modeBar.querySelectorAll(".mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setTaskMode(btn.dataset.mode));
+  });
+}
+
 $("btnZoomOut").addEventListener("click", () => setZoomAt(state.scale / 1.25));
 $("btnZoomIn").addEventListener("click", () => setZoomAt(state.scale * 1.25));
 $("btnFit").addEventListener("click", () => fitToView());
@@ -1226,6 +2139,7 @@ btnUndo.addEventListener("click", () => {
 });
 btnClear.addEventListener("click", () => {
   state.boxes = [];
+  state.draftPolygon = [];
   state.selectedUid = null;
   renderBoxList();
   draw();
@@ -1432,7 +2346,7 @@ if (lexTargetBtn) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.3.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.0.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
@@ -1477,7 +2391,6 @@ async function boot() {
     if (hctx?.theme) applyDocumentTheme(hctx.theme);
     if (hctx?.styles?.variables) applyHostStyleVariables(hctx.styles.variables);
     updateCapabilitiesUI();
-    // Preload recent generated images and optional custom lexicon on first open
     app
       .callServerTool({ name: "app_get_lexicon", arguments: {} })
       .then((res) => {
@@ -1496,6 +2409,8 @@ async function boot() {
     console.error("MCP App connect failed:", err);
   }
   resizeCanvas();
+  renderModeUI();
+  updateSubToolbar();
   renderBoxList();
   renderLexicon();
 }

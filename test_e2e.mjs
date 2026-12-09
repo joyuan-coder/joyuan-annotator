@@ -94,6 +94,13 @@ try {
   assert.ok(c0?.text?.includes("updatePopover"), "app.html missing updatePopover UI");
   assert.ok(c0?.text?.includes("thinkingLevel"), "app.html missing thinkingLevel select");
   assert.ok(c0?.text?.includes("btnAddRef"), "app.html missing btnAddRef button");
+  assert.ok(c0?.text?.includes("btnPolyTool"), "app.html missing v2 polygon tool");
+  assert.ok(c0?.text?.includes("btnBrushTool"), "app.html missing v2 brush tool");
+  assert.ok(c0?.text?.includes("btnWandTool"), "app.html missing v2 magic-wand tool");
+  assert.ok(c0?.text?.includes("btnArrowTool"), "app.html missing v2 arrow tool");
+  assert.ok(c0?.text?.includes("modeBar"), "app.html missing v2 modeBar");
+  assert.ok(c0?.text?.includes("subToolbar"), "app.html missing v2 subToolbar");
+  assert.ok(c0?.text?.includes("btnLoadIdMap"), "app.html missing v2 btnLoadIdMap");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -165,7 +172,140 @@ try {
   assert.ok(fs.existsSync(ed.annotatedImagePath), "annotated image file missing");
   assert.ok(fs.existsSync(ed.annotationJsonPath), "annotation json file missing");
   console.log("7. EXPORT:", { ok: ed.ok, boxCount: ed.boxCount, png: ed.annotatedImagePath, json: ed.annotationJsonPath });
-  console.log("8. GENERATED MESSAGE PREVIEW:\n" + ed.message);
+
+  // 7b. Irregular shapes (polygon + brush + magic wand) + B&W mask + arrow + HEX + font ref
+  const wandGen = spawnSync(
+    pyCmd,
+    [
+      "-c",
+      "import base64, io; from PIL import Image, ImageDraw; m = Image.new('L', (200, 150), 0); d = ImageDraw.Draw(m); d.rectangle([40, 30, 160, 120], fill=255); b = io.BytesIO(); m.save(b, format='PNG'); print('data:image/png;base64,' + base64.b64encode(b.getvalue()).decode())",
+    ],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.equal(wandGen.status, 0, `Failed to make synthetic wand mask: ${wandGen.stderr}`);
+  const wandDataUrl = wandGen.stdout.trim();
+
+  const expV2 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "edit",
+      refImages: [{ path: refImg, role: "font" }],
+      sizeTier: "2K",
+      thinkingLevel: "high",
+      stylePreset: "arch-render-enhance",
+      restoreComposite: true,
+      boxes: [
+        {
+          x1: 0.1,
+          y1: 0.1,
+          x2: 0.4,
+          y2: 0.4,
+          shape: "polygon",
+          points: [[0.1, 0.1], [0.4, 0.12], [0.35, 0.4], [0.12, 0.35]],
+          hexColor: "#002FA7",
+          tag: "换材质",
+          instruction: "弧形沙发改克莱因蓝绒面",
+        },
+        {
+          x1: 0.5,
+          y1: 0.2,
+          x2: 0.7,
+          y2: 0.5,
+          shape: "brush",
+          strokes: [{ points: [[0.52, 0.25], [0.65, 0.42]], radius: 0.04 }],
+          arrow: { fromX: 0.6, fromY: 0.35, toX: 0.85, toY: 0.65 },
+          tag: "改造型",
+          instruction: "单椅移至右侧靠窗",
+        },
+        {
+          x1: 0.2,
+          y1: 0.2,
+          x2: 0.8,
+          y2: 0.8,
+          shape: "wand",
+          maskDataUrl: wandDataUrl,
+          wandMeta: { source: "idmap", colorHex: "#D4A373", tolerance: 10, contiguous: false },
+          tag: "去文字",
+          instruction: "招牌文字参照字体图替换",
+        },
+      ],
+    },
+  });
+  const ed2 = expV2.result?.structuredContent;
+  assert.equal(ed2?.ok, true, `v2 irregular export failed: ${JSON.stringify(ed2)}`);
+  assert.equal(ed2.hasIrregularMask, true, "expected hasIrregularMask=true");
+  assert.equal(ed2.arrowCount, 1, "expected arrowCount=1");
+  assert.equal(ed2.hexCount, 1, "expected hexCount=1");
+  assert.ok(ed2.maskImagePath && fs.existsSync(ed2.maskImagePath), "missing generated B&W mask PNG");
+  assert.ok(ed2.message.includes("原生黑白精准蒙版"), "missing B&W mask reference in prompt");
+  assert.ok(ed2.message.includes("#002FA7"), "missing HEX color in prompt");
+  assert.ok(ed2.message.includes("涂鸦箭头移动"), "missing arrow move instruction in prompt");
+  assert.ok(ed2.message.includes("自定义字体样式参考图"), "missing font specimen reference description");
+  assert.ok(ed2.message.includes("--mask"), "missing --mask composite hint");
+
+  const maskVerify = spawnSync(
+    pyCmd,
+    [
+      "-c",
+      "import sys; from PIL import Image; im = Image.open(sys.argv[1]); print(im.mode, im.size[0], im.size[1], im.getextrema()[0], im.getextrema()[1])",
+      ed2.maskImagePath,
+    ],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.equal(maskVerify.status, 0);
+  assert.equal(maskVerify.stdout.trim(), "L 800 600 0 255", `Unexpected mask PNG properties: ${maskVerify.stdout}`);
+  console.log("7b. V2 IRREGULAR MASK + ARROW + HEX + FONT OK:", { mask: ed2.maskImagePath });
+
+  // 7c. Cutout mode
+  const expCutout = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "cutout",
+      sizeTier: "2K",
+      boxes: [{ x1: 0.2, y1: 0.2, x2: 0.5, y2: 0.7, shape: "rect", instruction: "提取单人休闲椅" }],
+    },
+  });
+  const edCut = expCutout.result?.structuredContent;
+  assert.equal(edCut?.ok, true, `cutout export failed: ${JSON.stringify(edCut)}`);
+  assert.equal(edCut.thinkingLevel, "high");
+  assert.equal(edCut.stylePreset, "raw");
+  assert.ok(edCut.message.includes("Alpha 透明通道"), "missing Alpha cutout instruction");
+  console.log("7c. CUTOUT MODE OK");
+
+  // 7d. Split mode (empty boxes allowed)
+  const expSplit = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "split",
+      splitLayers: ["建筑墙顶", "地面", "软装家具"],
+      boxes: [],
+    },
+  });
+  const edSplit = expSplit.result?.structuredContent;
+  assert.equal(edSplit?.ok, true, `split export failed: ${JSON.stringify(edSplit)}`);
+  assert.equal(edSplit.thinkingLevel, "high");
+  assert.ok(edSplit.message.includes("场景多图层拆解"), "missing layer split header");
+  assert.ok(edSplit.message.includes("建筑墙顶"), "missing selected split layers");
+  console.log("7d. SPLIT MODE OK");
+
+  // 7e. Segment mode (empty boxes allowed)
+  const expSeg = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "segment",
+      boxes: [],
+    },
+  });
+  const edSeg = expSeg.result?.structuredContent;
+  assert.equal(edSeg?.ok, true, `segment export failed: ${JSON.stringify(edSeg)}`);
+  assert.equal(edSeg.thinkingLevel, "high");
+  assert.equal(edSeg.stylePreset, "raw");
+  assert.ok(edSeg.message.includes("Color-ID"), "missing Color-ID segmentation prompt");
+  console.log("7e. SEGMENT MODE OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -158,12 +158,12 @@ function getCurrentPluginVersion() {
   } catch {
     // ignore
   }
-  return "1.1.2";
+  return "1.3.0";
 }
 
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "1.3.0",
+  version: "2.0.0",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
@@ -199,7 +199,7 @@ server.registerTool(
   {
     title: "JOYUAN 改图画板",
     description:
-      "打开 JOYUAN 局部框选改图画板（支持鼠标拖拽半透明编号方框、旁注逐项修改要求、一键发送结构化改图指令回当前对话并联动原片无损回贴）。所有参数均可选；不传参数时打开默认目录浏览器。",
+      "打开 JOYUAN 建筑与室内改图画板（支持矩形框、多边形套索、自由涂抹画笔与同色魔棒黑白蒙版导出、Enscape/AI 材质通道图叠加点选、移动箭头、精准 HEX 取色、自定义字体参考、一键透明 PNG 抠图与场景拆图层，并联动原片无损回贴）。所有参数均可选；不传参数时打开默认目录浏览器。",
     inputSchema: {
       imagePath: z.string().optional().describe("待标注的效果图或实景照片绝对路径（可选）"),
       baseImagePath: z.string().optional().describe("可选：对应的原始高清 Enscape/实景底图路径（用于按住对比原图与高清锚定）"),
@@ -446,16 +446,29 @@ server.registerTool(
   }
 );
 
-// 4. App-only tool: render high-DPI red-box annotated image & build conversation edit prompt
+// 4. App-only tool: render high-DPI annotated image + B&W mask & build conversation edit prompt
 server.registerTool(
   "app_export_annotations",
   {
     title: "Export Annotations",
-    description: "App-only: render numbered red-box guide image, save exact pixel coordinates JSON, and return structured edit prompt.",
+    description:
+      "App-only: render numbered guide image & native B&W mask PNG, save exact coordinates JSON, and return structured prompt.",
     inputSchema: {
       imagePath: z.string(),
       baseImagePath: z.string().optional(),
+      idMapPath: z.string().optional(),
+      taskMode: z.enum(["edit", "cutout", "split", "segment"]).optional(),
+      splitLayers: z.array(z.string()).optional(),
       refImagePaths: z.array(z.string()).max(3).optional(),
+      refImages: z
+        .array(
+          z.object({
+            path: z.string(),
+            role: z.enum(["material", "font"]).optional(),
+          })
+        )
+        .max(3)
+        .optional(),
       globalNote: z.string().optional(),
       sizeTier: z.enum(["1K", "2K", "4K", "8K"]).optional(),
       thinkingLevel: z.enum(["auto", "minimal", "low", "medium", "high"]).optional(),
@@ -467,6 +480,35 @@ server.registerTool(
           y1: z.number(),
           x2: z.number(),
           y2: z.number(),
+          shape: z.enum(["rect", "polygon", "brush", "wand"]).optional(),
+          points: z.array(z.array(z.number()).length(2)).optional(),
+          strokes: z
+            .array(
+              z.object({
+                points: z.array(z.array(z.number()).length(2)),
+                radius: z.number(),
+              })
+            )
+            .optional(),
+          maskDataUrl: z.string().optional(),
+          wandMeta: z
+            .object({
+              source: z.string().optional(),
+              colorHex: z.string().optional(),
+              tolerance: z.number().optional(),
+              contiguous: z.boolean().optional(),
+            })
+            .optional(),
+          arrow: z
+            .object({
+              fromX: z.number(),
+              fromY: z.number(),
+              toX: z.number(),
+              toY: z.number(),
+            })
+            .nullable()
+            .optional(),
+          hexColor: z.string().optional(),
           tag: z.string().optional(),
           instruction: z.string().optional(),
         })

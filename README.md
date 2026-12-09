@@ -7,13 +7,12 @@
 ## 核心特性
 
 - **原生侧边栏交互（MCP App）**：无需切出编辑器，直接作为侧边栏画板运行，并支持通过 `@modelcontextprotocol/ext-apps` 将结构化改图指令一键发回对话。
-- **半透明彩色编号框选**：支持多区域拖拽标注、调整、删除、预设快捷标签与整图补充说明，导出时自动按原图分辨率精确换算归一化与像素坐标（`orig_rect` / `orig_px`）。
-- **内置建筑/室内实拍词库助手**：侧边栏集成 6 大分类（石材墙地、木作金属玻璃、灯光时段、软装绿植、局部改图模板、镜头收口）40+ 中英双语词条，支持实时搜索、中英/中文/英文格式切换及一键填入选中框或整图说明，并可通过 `config.json` 扩展团队专用词库。
-- **全面适配 Nano Banana 3 新特性**：
-  - 支持 `--thinking` 视觉思考深度选择（`auto / high / medium / low / minimal`，多框或高精度锁纹理时自动推荐 `high`）；
-  - 支持 `1K / 2K / 4K / 8K` 分辨率档位护栏（选 `4K/8K` 高耗额档位时发送按钮醒目变色提示防误点）；
-  - 支持挂载 1–3 张材质/软装/风格参考图（自动编排为 `IMAGE 3+` 发回对话）；
-  - 导出时自动按原图宽高比匹配最接近的标准 `--aspect`（含 `16:9 / 4:3 / 3:2 / 21:9 / 9:16` 等），避免默认画幅裁偏。
+- **多形态精准蒙版（Native B&W Mask）**：除半透明彩色编号方框外，新增 **多边形套索、自由涂抹画笔、魔棒同色块选区**；导出时自动生成与原图 1:1 等分辨率的纯黑白 `mask.png`（白=改，黑=锁），既直接喂给 AI 做像素级遮罩编辑，也直接对接局部无损羽化回贴（`--mask`）。
+- **材质通道 ID 图叠加 + 魔棒大面换材**：支持载入 Enscape / SU Material ID 通道图或 AI 语义分割色块图半透明叠在画布上，配合「魔棒 + 全局同色」一键选中被柱子隔开的所有同材质墙面/地面。
+- **涂鸦移动箭头 + 精准 HEX 取色 + 字体参考图**：可从任意标注区域拉出移动箭头（迁移物品并补全原背景）；每区配备原生取色器 / 画布吸色 / `#RRGGBB` 输入；参考图支持切换「材质/软装」或「字体样式参考」。
+- **四大工作模式切换**：内置 **局部改图 / 透明 PNG 抠素材 / 一键拆对齐透明图层 / AI 生成 Color-ID 材质通道图**，一键复用原图视角与参数。
+- **内置建筑/室内实拍词库助手**：侧边栏集成 6 大分类 45+ 中英双语词条，支持实时搜索、中英/中文/英文格式切换及一键填入选中区域或整图说明，并可通过 `config.json` 扩展团队专用词库。
+- **全面适配 Nano Banana 3 新特性**：支持 `--thinking` 深度思考推荐（`auto / high / medium / low / minimal`）、`1K / 2K / 4K / 8K` 分辨率档位护栏、自动按原图宽高比匹配 `--aspect`。
 - **轻量高速图库浏览**：
   - 单层 `os.scandir` 目录扫描，浏览本地或共享网络目录不卡顿。
   - 支持调用系统原生置顶选图弹窗（`tkinter.filedialog` + HiDPI 适配）。
@@ -119,10 +118,12 @@
 
 ## 目录结构
 
-- `src/server.mjs`：MCP Server 与工具注册（`open_annotator`、`app_load_image`、`app_browse_images`、`app_recent_images`、`app_pick_file`、`app_export_annotations`）
+- `src/server.mjs`：MCP Server 与工具注册（`open_annotator`、`app_load_image`、`app_browse_images`、`app_recent_images`、`app_pick_file`、`app_export_annotations`、`app_check_update`、`app_apply_update`）
 - `src/app.template.html`：侧边栏画板界面 HTML / CSS 模板
-- `src/app.js`：前端交互与 Canvas 框选逻辑
-- `src/image_helper.py`：基于 Pillow 的图像读取、目录浏览、账本查询、原生选图弹窗与高清标号导出脚本
+- `src/app.js`：前端画布交互、多工具标注、模式切换与悬浮子工具栏
+- `src/mask_engine.mjs`：纯前端像素级魔棒泛洪选区、HEX 吸色与黑白蒙版渲染引擎
+- `src/prompt_lexicon.mjs`：内置建筑/室内实拍双语词库数据
+- `src/image_helper.py`：基于 Pillow 的图像读取、目录浏览、账本查询、原生选图弹窗与标注图/黑白蒙版导出脚本
 - `build.mjs`：esbuild 单文件打包与 4 道发布校验脚本
 - `test_e2e.mjs`：自包含 MCP JSON-RPC 端到端冒烟测试
 

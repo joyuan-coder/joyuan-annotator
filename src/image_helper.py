@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".agy-memory", "_annotations", "#recycle"}
@@ -369,6 +370,85 @@ def cmd_pick_file(req: dict) -> dict:
         return {"ok": False, "error": f"打开系统选图窗口失败: {exc}"}
 
 
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _draw_brush_strokes(draw: ImageDraw.ImageDraw, strokes: list, w: int, h: int, color) -> None:
+    base_dim = float(max(1, min(w, h)))
+    for st in strokes:
+        if not isinstance(st, dict):
+            continue
+        raw_pts = st.get("points") or []
+        if not raw_pts:
+            continue
+        rad = max(2, int(round(float(st.get("radius") or 0.025) * base_dim)))
+        pts: list[tuple[float, float]] = []
+        for p in raw_pts:
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                px = max(0.0, min(float(w), float(p[0]) * w))
+                py = max(0.0, min(float(h), float(p[1]) * h))
+                pts.append((px, py))
+        if not pts:
+            continue
+        for px, py in pts:
+            draw.ellipse([px - rad, py - rad, px + rad, py + rad], fill=color)
+        if len(pts) >= 2:
+            draw.line(pts, fill=color, width=rad * 2, joint="curve")
+
+
+def _decode_mask_png(data_url: str) -> Image.Image | None:
+    s = str(data_url or "").strip()
+    if not s:
+        return None
+    if "," in s and s.lower().startswith("data:image/"):
+        s = s.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(s)
+        with Image.open(io.BytesIO(raw)) as im:
+            im.load()
+            return im.convert("L")
+    except Exception:
+        return None
+
+
+def _draw_arrow_marker(
+    draw_ov: ImageDraw.ImageDraw,
+    fx: float,
+    fy: float,
+    tx: float,
+    ty: float,
+    rgb: tuple[int, int, int],
+    stroke_w: int,
+    idx: int,
+    font,
+) -> None:
+    dx = tx - fx
+    dy = ty - fy
+    length = math.hypot(dx, dy)
+    if length < 4.0:
+        return
+    ux, uy = dx / length, dy / length
+    head_len = max(14.0, min(32.0, length * 0.28))
+    head_w = head_len * 0.52
+    line_end_x = tx - ux * (head_len * 0.65)
+    line_end_y = ty - uy * (head_len * 0.65)
+
+    draw_ov.line([(fx, fy), (line_end_x, line_end_y)], fill=(255, 255, 255, 235), width=stroke_w + 4)
+    draw_ov.line([(fx, fy), (line_end_x, line_end_y)], fill=(rgb[0], rgb[1], rgb[2], 250), width=stroke_w + 1)
+
+    bx, by = tx - ux * head_len, ty - uy * head_len
+    px, py = -uy * head_w, ux * head_w
+    tri = [(tx, ty), (bx + px, by + py), (bx - px, by - py)]
+    draw_ov.polygon(tri, fill=(rgb[0], rgb[1], rgb[2], 255), outline=(255, 255, 255, 255))
+
+    draw_ov.ellipse([fx - 5, fy - 5, fx + 5, fy + 5], fill=(rgb[0], rgb[1], rgb[2], 255), outline=(255, 255, 255, 255))
+    mid_x = (fx + tx) / 2.0
+    mid_y = (fy + ty) / 2.0 - 12
+    lbl = f"{idx}->"
+    draw_ov.text((mid_x + 1, mid_y + 1), lbl, fill=(0, 0, 0, 210), font=font)
+    draw_ov.text((mid_x, mid_y), lbl, fill=(255, 255, 255, 255), font=font)
+
+
 def cmd_export(req: dict) -> dict:
     img_path = normalize_path(req.get("imagePath", ""))
     if not img_path.is_file():
@@ -378,6 +458,21 @@ def cmd_export(req: dict) -> dict:
     base_path = normalize_path(base_raw) if base_raw else None
     if base_path and not base_path.is_file():
         base_path = None
+
+    id_map_raw = (req.get("idMapPath") or "").strip()
+    id_map_path = normalize_path(id_map_raw) if id_map_raw else None
+    if id_map_path and not id_map_path.is_file():
+        id_map_path = None
+
+    task_mode = (req.get("taskMode") or "edit").strip().lower()
+    if task_mode not in ("edit", "cutout", "split", "segment"):
+        task_mode = "edit"
+
+    split_layers = [
+        str(x).strip()
+        for x in (req.get("splitLayers") or [])
+        if str(x).strip()
+    ]
 
     boxes = req.get("boxes") or []
     global_note = (req.get("globalNote") or "").strip()
@@ -390,27 +485,53 @@ def cmd_export(req: dict) -> dict:
     style_preset = (req.get("stylePreset") or "auto").strip()
     restore_composite = bool(req.get("restoreComposite", False))
 
-    raw_refs = req.get("refImagePaths") or []
-    ref_paths: list[Path] = []
+    if task_mode in ("cutout", "split", "segment"):
+        if thinking_level == "auto":
+            thinking_level = "high"
+        if style_preset.lower() == "auto":
+            style_preset = "raw"
+        restore_composite = False
+
+    ref_items: list[dict] = []
     seen_refs: set[str] = {str(img_path.resolve()).lower()}
-    if isinstance(raw_refs, list):
-        for rr in raw_refs:
-            s_rr = str(rr or "").strip()
-            if not s_rr:
+    raw_ref_objs = req.get("refImages")
+    if isinstance(raw_ref_objs, list) and raw_ref_objs:
+        for item in raw_ref_objs:
+            if not isinstance(item, dict):
                 continue
-            rp = normalize_path(s_rr)
+            rp = normalize_path(str(item.get("path") or "").strip())
             if not rp.is_file():
                 continue
             key = str(rp.resolve()).lower()
             if key in seen_refs:
                 continue
             seen_refs.add(key)
-            ref_paths.append(rp)
-            if len(ref_paths) >= 3:
+            role = (item.get("role") or "material").strip().lower()
+            if role not in ("material", "font"):
+                role = "material"
+            ref_items.append({"path": rp, "role": role})
+            if len(ref_items) >= 3:
                 break
+    else:
+        raw_refs = req.get("refImagePaths") or []
+        if isinstance(raw_refs, list):
+            for rr in raw_refs:
+                s_rr = str(rr or "").strip()
+                if not s_rr:
+                    continue
+                rp = normalize_path(s_rr)
+                if not rp.is_file():
+                    continue
+                key = str(rp.resolve()).lower()
+                if key in seen_refs:
+                    continue
+                seen_refs.add(key)
+                ref_items.append({"path": rp, "role": "material"})
+                if len(ref_items) >= 3:
+                    break
 
-    if not boxes and not global_note:
-        return {"ok": False, "error": "请至少框选一个修改区域，或填写整图修改说明。"}
+    if task_mode in ("edit", "cutout") and not boxes and not global_note:
+        return {"ok": False, "error": "请至少标注一个修改区域，或填写整图修改说明。"}
 
     with Image.open(img_path) as raw_img:
         src_img = ImageOps.exif_transpose(raw_img)
@@ -430,17 +551,64 @@ def cmd_export(req: dict) -> dict:
 
     overlay = Image.new("RGBA", (rw, rh), (0, 0, 0, 0))
     draw_ov = ImageDraw.Draw(overlay)
+    full_mask = Image.new("L", (orig_w, orig_h), 0)
+    draw_mask = ImageDraw.Draw(full_mask)
 
     stroke_w = max(3, int(round(min(rw, rh) * 0.0042)))
     badge_r = max(16, int(round(min(rw, rh) * 0.022)))
     font = load_font(max(18, int(round(badge_r * 1.25))))
+    small_font = load_font(max(14, int(round(badge_r * 0.9))))
 
     exported_boxes: list[dict] = []
+    has_irregular_mask = False
+    arrow_count = 0
+    hex_count = 0
+
     for idx, b in enumerate(boxes, start=1):
-        nx1 = max(0.0, min(1.0, float(b.get("x1", 0.0))))
-        ny1 = max(0.0, min(1.0, float(b.get("y1", 0.0))))
-        nx2 = max(0.0, min(1.0, float(b.get("x2", 0.0))))
-        ny2 = max(0.0, min(1.0, float(b.get("y2", 0.0))))
+        shape = (b.get("shape") or "rect").strip().lower()
+        if shape not in ("rect", "polygon", "brush", "wand"):
+            shape = "rect"
+
+        points_raw = b.get("points") or []
+        strokes_raw = b.get("strokes") or []
+        mask_data_url = b.get("maskDataUrl") or ""
+        wand_meta = b.get("wandMeta") if isinstance(b.get("wandMeta"), dict) else {}
+
+        nx1 = float(b.get("x1", 0.0))
+        ny1 = float(b.get("y1", 0.0))
+        nx2 = float(b.get("x2", 0.0))
+        ny2 = float(b.get("y2", 0.0))
+
+        norm_points: list[list[float]] = []
+        if shape == "polygon" and isinstance(points_raw, list) and len(points_raw) >= 3:
+            for pt in points_raw:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    norm_points.append([max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1])))])
+            if len(norm_points) >= 3:
+                nx1 = min(p[0] for p in norm_points)
+                ny1 = min(p[1] for p in norm_points)
+                nx2 = max(p[0] for p in norm_points)
+                ny2 = max(p[1] for p in norm_points)
+            else:
+                shape = "rect"
+        elif shape == "brush" and isinstance(strokes_raw, list) and strokes_raw:
+            xs: list[float] = []
+            ys: list[float] = []
+            for st in strokes_raw:
+                if not isinstance(st, dict):
+                    continue
+                rad = float(st.get("radius") or 0.025)
+                for p in st.get("points") or []:
+                    if isinstance(p, (list, tuple)) and len(p) >= 2:
+                        px = max(0.0, min(1.0, float(p[0])))
+                        py = max(0.0, min(1.0, float(p[1])))
+                        xs.extend([max(0.0, px - rad), min(1.0, px + rad)])
+                        ys.extend([max(0.0, py - rad), min(1.0, py + rad)])
+            if xs and ys:
+                nx1, ny1, nx2, ny2 = min(xs), min(ys), max(xs), max(ys)
+
+        nx1, ny1 = max(0.0, min(1.0, nx1)), max(0.0, min(1.0, ny1))
+        nx2, ny2 = max(0.0, min(1.0, nx2)), max(0.0, min(1.0, ny2))
         if nx2 < nx1:
             nx1, nx2 = nx2, nx1
         if ny2 < ny1:
@@ -457,15 +625,62 @@ def cmd_export(req: dict) -> dict:
         ry2 = int(round(ny2 * rh))
 
         rgb = BOX_COLORS[(idx - 1) % len(BOX_COLORS)]
-        draw_ov.rectangle(
-            [rx1, ry1, rx2, ry2],
-            fill=(rgb[0], rgb[1], rgb[2], 42),
-            outline=(rgb[0], rgb[1], rgb[2], 245),
-            width=stroke_w,
-        )
+        anchor_rx, anchor_ry = rx1, ry1
+        orig_poly_str = ""
 
-        cx = min(rw - badge_r - 2, max(badge_r + 2, rx1 + badge_r))
-        cy = min(rh - badge_r - 2, max(badge_r + 2, ry1 + badge_r))
+        if shape == "polygon" and len(norm_points) >= 3:
+            has_irregular_mask = True
+            r_pts = [(p[0] * rw, p[1] * rh) for p in norm_points]
+            o_pts = [(p[0] * orig_w, p[1] * orig_h) for p in norm_points]
+            orig_poly_str = ";".join(f"{int(round(px))},{int(round(py))}" for px, py in o_pts)
+            draw_ov.polygon(r_pts, fill=(rgb[0], rgb[1], rgb[2], 52), outline=(rgb[0], rgb[1], rgb[2], 245))
+            draw_ov.line(r_pts + [r_pts[0]], fill=(rgb[0], rgb[1], rgb[2], 250), width=stroke_w, joint="curve")
+            draw_mask.polygon(o_pts, fill=255)
+            anchor_rx = int(round(r_pts[0][0]))
+            anchor_ry = int(round(r_pts[0][1]))
+        elif shape == "brush" and strokes_raw:
+            has_irregular_mask = True
+            reg_ov_mask = Image.new("L", (rw, rh), 0)
+            _draw_brush_strokes(ImageDraw.Draw(reg_ov_mask), strokes_raw, rw, rh, 255)
+            tint = Image.new("RGBA", (rw, rh), (rgb[0], rgb[1], rgb[2], 64))
+            edge = ImageChops.subtract(reg_ov_mask.filter(ImageFilter.MaxFilter(5)), reg_ov_mask)
+            edge_rgba = Image.new("RGBA", (rw, rh), (rgb[0], rgb[1], rgb[2], 240))
+            overlay.paste(tint, (0, 0), reg_ov_mask)
+            overlay.paste(edge_rgba, (0, 0), edge)
+            _draw_brush_strokes(draw_mask, strokes_raw, orig_w, orig_h, 255)
+            anchor_rx, anchor_ry = rx1, ry1
+        elif shape == "wand" and mask_data_url:
+            has_irregular_mask = True
+            decoded_mask = _decode_mask_png(mask_data_url)
+            if decoded_mask is not None:
+                m_orig = decoded_mask.resize((orig_w, orig_h), Image.Resampling.NEAREST).point(lambda v: 255 if v > 127 else 0)
+                full_mask = ImageChops.lighter(full_mask, m_orig)
+                draw_mask = ImageDraw.Draw(full_mask)
+
+                m_ren = decoded_mask.resize((rw, rh), Image.Resampling.NEAREST).point(lambda v: 255 if v > 127 else 0)
+                tint = Image.new("RGBA", (rw, rh), (rgb[0], rgb[1], rgb[2], 74))
+                edge = ImageChops.subtract(m_ren.filter(ImageFilter.MaxFilter(5)), m_ren)
+                edge_rgba = Image.new("RGBA", (rw, rh), (rgb[0], rgb[1], rgb[2], 245))
+                overlay.paste(tint, (0, 0), m_ren)
+                overlay.paste(edge_rgba, (0, 0), edge)
+                bbox_m = m_ren.getbbox()
+                if bbox_m:
+                    anchor_rx, anchor_ry = bbox_m[0], bbox_m[1]
+            else:
+                draw_ov.rectangle([rx1, ry1, rx2, ry2], fill=(rgb[0], rgb[1], rgb[2], 42), outline=(rgb[0], rgb[1], rgb[2], 245), width=stroke_w)
+                draw_mask.rectangle([ox1, oy1, ox2, oy2], fill=255)
+        else:
+            shape = "rect"
+            draw_ov.rectangle(
+                [rx1, ry1, rx2, ry2],
+                fill=(rgb[0], rgb[1], rgb[2], 42),
+                outline=(rgb[0], rgb[1], rgb[2], 245),
+                width=stroke_w,
+            )
+            draw_mask.rectangle([ox1, oy1, ox2, oy2], fill=255)
+
+        cx = min(rw - badge_r - 2, max(badge_r + 2, anchor_rx + badge_r))
+        cy = min(rh - badge_r - 2, max(badge_r + 2, anchor_ry + badge_r))
         draw_ov.ellipse(
             [cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r],
             fill=(rgb[0], rgb[1], rgb[2], 250),
@@ -478,13 +693,41 @@ def cmd_export(req: dict) -> dict:
         th = tb[3] - tb[1]
         draw_ov.text((cx - tw / 2 - tb[0], cy - th / 2 - tb[1]), label, fill=(255, 255, 255, 255), font=font)
 
+        arrow_obj = b.get("arrow") if isinstance(b.get("arrow"), dict) else None
+        exported_arrow = None
+        if arrow_obj and all(k in arrow_obj for k in ("fromX", "fromY", "toX", "toY")):
+            afx = max(0.0, min(1.0, float(arrow_obj["fromX"])))
+            afy = max(0.0, min(1.0, float(arrow_obj["fromY"])))
+            atx = max(0.0, min(1.0, float(arrow_obj["toX"])))
+            aty = max(0.0, min(1.0, float(arrow_obj["toY"])))
+            if math.hypot((atx - afx) * rw, (aty - afy) * rh) >= 8.0:
+                _draw_arrow_marker(draw_ov, afx * rw, afy * rh, atx * rw, aty * rh, rgb, stroke_w, idx, small_font)
+                arrow_count += 1
+                exported_arrow = {
+                    "from": [round(afx, 4), round(afy, 4)],
+                    "to": [round(atx, 4), round(aty, 4)],
+                    "orig_from": [int(round(afx * orig_w)), int(round(afy * orig_h))],
+                    "orig_to": [int(round(atx * orig_w)), int(round(aty * orig_h))],
+                }
+
+        hex_color = (b.get("hexColor") or "").strip().upper()
+        if not HEX_COLOR_RE.match(hex_color):
+            hex_color = ""
+        else:
+            hex_count += 1
+
         exported_boxes.append(
             {
                 "id": idx,
+                "shape": shape,
                 "tag": (b.get("tag") or "").strip(),
                 "instruction": (b.get("instruction") or "").strip(),
+                "hex_color": hex_color,
+                "arrow": exported_arrow,
+                "wand_meta": wand_meta if shape == "wand" else None,
                 "norm": [round(nx1, 4), round(ny1, 4), round(nx2, 4), round(ny2, 4)],
                 "orig_rect": f"{ox1},{oy1},{ox2},{oy2}",
+                "orig_polygon": orig_poly_str,
                 "orig_px": {"x1": ox1, "y1": oy1, "x2": ox2, "y2": oy2, "w": ox2 - ox1, "h": oy2 - oy1},
             }
         )
@@ -502,15 +745,27 @@ def cmd_export(req: dict) -> dict:
     stem = img_path.stem
     ann_png = ann_dir / f"{stem}_annotated_{ts}.png"
     ann_json = ann_dir / f"{stem}_annotations_{ts}.json"
+    mask_png = ann_dir / f"{stem}_mask_{ts}.png"
 
-    merged.save(ann_png, format="PNG", optimize=True)
+    mask_saved_path = ""
+    if task_mode != "segment" and exported_boxes:
+        merged.save(ann_png, format="PNG", optimize=True)
+        full_mask.save(mask_png, format="PNG", optimize=True)
+        mask_saved_path = str(mask_png.resolve())
+    elif exported_boxes:
+        merged.save(ann_png, format="PNG", optimize=True)
 
     meta = {
         "created_at": datetime.now().isoformat(timespec="seconds"),
+        "task_mode": task_mode,
+        "split_layers": split_layers,
         "source_image": str(img_path.resolve()),
         "base_hd_image": str(base_path.resolve()) if base_path else "",
-        "ref_images": [str(rp.resolve()) for rp in ref_paths],
-        "annotated_image": str(ann_png.resolve()),
+        "id_map_image": str(id_map_path.resolve()) if id_map_path else "",
+        "ref_images": [{"path": str(item["path"].resolve()), "role": item["role"]} for item in ref_items],
+        "annotated_image": str(ann_png.resolve()) if exported_boxes else "",
+        "mask_image": mask_saved_path,
+        "has_irregular_mask": has_irregular_mask,
         "orig_size": {"width": orig_w, "height": orig_h},
         "aspect_ratio": aspect_ratio,
         "size_tier": size_tier,
@@ -525,56 +780,166 @@ def cmd_export(req: dict) -> dict:
     cfg = load_local_config()
     prompt_engine = (os.environ.get("JOYUAN_ANNOTATOR_PROMPT_ENGINE") or cfg.get("promptEngine") or "").strip()
     composite_cmd = (os.environ.get("JOYUAN_ANNOTATOR_COMPOSITE_CMD") or cfg.get("compositeCmd") or "").strip()
+    engine_prefix = f"通过 **{prompt_engine}** " if prompt_engine else ""
 
-    first_line = (
-        f"请通过 **{prompt_engine}** 按我在改图画板里的编号框选修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
-        if prompt_engine
-        else f"请按我在改图画板里的编号框选局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`{style_preset}`）："
-    )
+    lines: list[str] = []
+    next_img_idx = 2
 
-    lines: list[str] = [
-        first_line,
-        "",
-        f"- **干净待改原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）",
-        f"- **红框编号指引图（`IMAGE 2`，仅定位参考，成图必须彻底移除所有红框与编号）**：`{ann_png.resolve()}`",
-    ]
-    for r_idx, rp in enumerate(ref_paths, start=1):
+    if task_mode == "segment":
         lines.append(
-            f"- **材质/风格参考图 {r_idx}（`IMAGE {r_idx + 2}`，仅提取其指定材质、软装或造型迁移至对应红框，严禁带入无关建筑结构）**：`{rp.resolve()}`"
+            f"请{engine_prefix}基于原图生成一张**像素级实例分割 / Color-ID 材质通道辅助图**（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
         )
-    if base_path and base_path.resolve() != img_path.resolve():
-        lines.append(f"- **原始高清底图（如需升 2K/4K 主次反转锚定或原片回贴）**：`{base_path.resolve()}`")
-    lines.append(f"- **精确像素坐标文件**：`{ann_json.resolve()}`")
-    lines.append("")
+        lines.append("")
+        lines.append(f"- **干净原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
+        lines.append(f"- **任务元数据**：`{ann_json.resolve()}`")
+        lines.append("")
+        lines.append("### 材质通道分割要求（Promptable Dense Visual Perception）")
+        lines.append("- 将原图中每一类不同材质与独立区域（各面墙体、吊顶、地面、门窗玻璃框、木饰面、石材台面、软装家具、灯具、绿植等）分割为**高对比度纯平单色块（Color-ID Segmentation Mask）**。")
+        lines.append("- **严格禁止阴影、光斑、高光、渐变与材质纹理**，同一材质面保持颜色均一平整，边缘保持像素级锐利边界，严格锁死原图构图、镜头透视与结构轮廓。")
+        if global_note:
+            lines.append(f"- **附加分割重点**：{global_note}")
+        lines.append("- 生成保存后，可在画板工具栏切换「魔棒」并导入此通道图，一键点选整面墙/地面统一换材质（保存到同级 `AI\\` 新文件，绝不覆盖原图）。")
 
-    if exported_boxes:
-        lines.append("### 分区域修改要求（框外未标注区域请严格保持原结构、透视、材质与灯光不变）")
-        for eb in exported_boxes:
-            tag_prefix = f"[{eb['tag']}] " if eb["tag"] else ""
-            inst = eb["instruction"] or "请按局部真实摄影质感优化"
-            lines.append(f"- **区域 {eb['id']}**（原图坐标 `--rect {eb['orig_rect']}`）：{tag_prefix}{inst}")
+    elif task_mode == "cutout":
+        lines.append(
+            f"请{engine_prefix}从原图中**精准提取透明 PNG 素材**（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+        )
+        lines.append("")
+        lines.append(f"- **干净原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
+        if exported_boxes:
+            lines.append(f"- **标注定位指引图（`IMAGE {next_img_idx}`，仅定位目标物体，成图必须彻底移除标线）**：`{ann_png.resolve()}`")
+            next_img_idx += 1
+        if mask_saved_path and has_irregular_mask:
+            lines.append(f"- **原生黑白精准蒙版（`IMAGE {next_img_idx}`，白色=待提取物体，黑色=背景舍弃）**：`{mask_saved_path}`")
+            next_img_idx += 1
+        lines.append(f"- **任务元数据**：`{ann_json.resolve()}`")
+        lines.append("")
+        lines.append("### 透明通道抠图要求（Native Alpha PNG Cutout）")
+        lines.append("- 仅提取所标注的目标单品/物件，**完全独立置于纯透明背景 PNG 上（原生 Alpha 透明通道，无地面、无投射背景底色、无棋盘格假透明、无白边/黑边杂边）**。")
+        lines.append("- 完整保留物体自身的原有结构比例、材质细节、透明/镂空/植物叶片或绒毛边缘细节，不改变单品本身造型。")
+        if exported_boxes:
+            for eb in exported_boxes:
+                inst = eb["instruction"] or "完整提取该标定物件"
+                hex_part = f"【统一主色调 HEX: {eb['hex_color']}】" if eb["hex_color"] else ""
+                lines.append(f"- **提取区域 {eb['id']}**（`{eb['shape']}`，`--rect {eb['orig_rect']}`）：{inst}{hex_part}")
+        if global_note:
+            lines.append(f"- **补充要求**：{global_note}")
+        lines.append("- **输出保存**：务必保留原始 `RGBA` 透明通道保存为新 PNG 文件到同级 `AI\\`（绝不覆盖原图）。")
+
+    elif task_mode == "split":
+        lines.append(
+            f"请{engine_prefix}对这张图执行**场景多图层拆解（Canvas-Aligned Layer Decomposition）**（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+        )
+        lines.append("")
+        lines.append(f"- **干净原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
+        if exported_boxes:
+            lines.append(f"- **标注拆分指引图（`IMAGE {next_img_idx}`，仅定位参考）**：`{ann_png.resolve()}`")
+            next_img_idx += 1
+        if mask_saved_path and has_irregular_mask:
+            lines.append(f"- **前景精准蒙版（`IMAGE {next_img_idx}`，白色=优先独立拆分出的前景区）**：`{mask_saved_path}`")
+            next_img_idx += 1
+        lines.append(f"- **任务元数据**：`{ann_json.resolve()}`")
+        lines.append("")
+        lines.append("### 分层拆解核心要求（务必保持原生透明通道与画布对齐）")
+        lines.append("- 将画面拆分为多张**独立、带原生 Alpha 透明通道的 PNG 图层**，每张图层严格锁定原图的画布尺寸、透视角度、像素坐标与比例对齐。")
+        lines.append("- 移除前景物体后，**自动高质量补全被前景遮挡的背景墙面、地面材质与建筑结构细节**，确保底图层与各前景层在 PPT/PS 中叠合时严丝合缝。")
+        if exported_boxes:
+            for eb in exported_boxes:
+                inst = eb["instruction"] or f"作为独立透明图层 {eb['id']} 拆出并补全背后遮挡"
+                lines.append(f"- **指定拆分图层 {eb['id']}**（`--rect {eb['orig_rect']}`）：{inst}")
+        elif split_layers:
+            lines.append(f"- **建议拆分的图层列表**：{'、'.join(split_layers)}（外加 1 张补全遮挡后的纯净空间背景底图）。")
+        else:
+            lines.append("- **建议自动拆分维度**：纯净空间建筑背景底图（含墙顶地面补全）、主要硬装/门窗层、软装家具层、绿植/灯具/文字层。")
+        if global_note:
+            lines.append(f"- **补充要求**：{global_note}")
+        lines.append("- 保存各独立透明图层 PNG 到同级 `AI\\` 目录（带 `_layer01` 等后缀，绝不覆盖原图）。")
+
+    else:
+        lines.append(
+            f"请{engine_prefix}按我在改图画板里的标注局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
+        )
+        lines.append("")
+        lines.append(f"- **干净待改原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）")
+        if exported_boxes:
+            lines.append(
+                f"- **彩色标号指引图（`IMAGE {next_img_idx}`，仅定位与箭头方向参考，成图必须彻底移除所有框线、涂抹色块、数字与箭头）**：`{ann_png.resolve()}`"
+            )
+            next_img_idx += 1
+        if mask_saved_path and has_irregular_mask:
+            lines.append(
+                f"- **原生黑白精准蒙版（`IMAGE {next_img_idx}`，白色区域=仅允许修改的部分，纯黑色区域=严格锁定严禁改动）**：`{mask_saved_path}`"
+            )
+            next_img_idx += 1
+        for r_idx, item in enumerate(ref_items, start=1):
+            rp = item["path"]
+            role = item["role"]
+            if role == "font":
+                lines.append(
+                    f"- **自定义字体样式参考图 {r_idx}（`IMAGE {next_img_idx}`，严格参照此图字形、笔画粗细、字体气质替换对应标注区的招牌/导视文字）**：`{rp.resolve()}`"
+                )
+            else:
+                lines.append(
+                    f"- **材质/风格参考图 {r_idx}（`IMAGE {next_img_idx}`，仅提取其指定材质、软装或造型迁移至对应标注区，严禁带入无关建筑结构）**：`{rp.resolve()}`"
+                )
+            next_img_idx += 1
+        if base_path and base_path.resolve() != img_path.resolve():
+            lines.append(f"- **原始高清底图（如需升 2K/4K 主次反转锚定或原片回贴）**：`{base_path.resolve()}`")
+        if mask_saved_path and not has_irregular_mask:
+            lines.append(f"- **原图尺寸黑白蒙版（供无损回贴参考）**：`{mask_saved_path}`")
+        lines.append(f"- **精确像素坐标文件**：`{ann_json.resolve()}`")
         lines.append("")
 
-    if global_note:
-        lines.append(f"### 整图补充说明\n{global_note}\n")
+        if exported_boxes:
+            shape_cn = {"rect": "矩形框", "polygon": "多边形蒙版", "brush": "画笔蒙版", "wand": "同色魔棒蒙版"}
+            lines.append("### 分区域修改要求（选区外未标注区域请严格保持原结构、透视、材质与灯光不变）")
+            for eb in exported_boxes:
+                tag_prefix = f"[{eb['tag']}] " if eb["tag"] else ""
+                inst = eb["instruction"] or ("按箭头方向移动位置" if eb["arrow"] else "请按局部真实摄影质感优化")
+                extras: list[str] = []
+                if eb["hex_color"]:
+                    extras.append(f"【精准指定色号 `HEX {eb['hex_color']}`，保留真实材质表面纹理、褶皱与自然光影】")
+                if eb["arrow"]:
+                    tx, ty = eb["arrow"]["orig_to"]
+                    extras.append(f"【涂鸦箭头移动：将该区域物体沿图中箭头移至原图坐标 `({tx},{ty})` 附近，原位置用连续背景自然补全，并彻底擦除指引箭头】")
+                extra_txt = " ".join(extras)
+                coord_desc = f"`{shape_cn.get(eb['shape'], eb['shape'])}`，外接 `--rect {eb['orig_rect']}`"
+                if eb["orig_polygon"]:
+                    coord_desc += f"，顶点 `--polygon {eb['orig_polygon']}`"
+                lines.append(f"- **区域 {eb['id']}**（{coord_desc}）：{tag_prefix}{inst}" + (f" {extra_txt}" if extra_txt else ""))
+            lines.append("")
 
-    if restore_composite:
-        rects_str = " / ".join(eb["orig_rect"] for eb in exported_boxes)
-        cmd_hint = f"请使用 {composite_cmd} " if composite_cmd else "请"
-        lines.append(
-            f"- **开启原片无损局部回贴**：出图验收通过后，{cmd_hint}按上述框选坐标（`{rects_str}`，搭配适当羽化与色温对齐）将改好的区域羽化回贴到原图，确保框外 100% 保持原片原始像素清晰度。"
-        )
-    else:
-        lines.append("- 成图务必移除所有彩色方框与数字圆标，保存到同级 `AI\\` 新版本文件（绝不覆盖原图）并验收像素。")
+        if global_note:
+            lines.append(f"### 整图补充说明\n{global_note}\n")
+
+        if restore_composite and exported_boxes:
+            cmd_hint = f"请使用 {composite_cmd} " if composite_cmd else "请"
+            if mask_saved_path:
+                lines.append(
+                    f"- **开启原片无损局部回贴**：出图验收通过后，{cmd_hint}直接使用导出的黑白蒙版 `--mask \"{mask_saved_path}\"`（搭配适当 `--feather` 羽化与 `--match-color` 色温对齐）将改好的局部无损回贴到原图，确保选区外 100% 保持原片原始像素清晰度。"
+                )
+            else:
+                rects_str = " / ".join(eb["orig_rect"] for eb in exported_boxes)
+                lines.append(
+                    f"- **开启原片无损局部回贴**：出图验收通过后，{cmd_hint}按上述框选坐标（`{rects_str}`，搭配适当羽化与色温对齐）将改好的区域羽化回贴到原图，确保框外 100% 保持原片原始像素清晰度。"
+                )
+        else:
+            lines.append("- 成图务必移除所有彩色方框、涂抹色块、数字圆标与移动箭头，保存到同级 `AI\\` 新版本文件（绝不覆盖原图）并验收像素。")
 
     return {
         "ok": True,
-        "annotatedImagePath": str(ann_png.resolve()),
+        "taskMode": task_mode,
+        "annotatedImagePath": str(ann_png.resolve()) if exported_boxes else "",
+        "maskImagePath": mask_saved_path,
         "annotationJsonPath": str(ann_json.resolve()),
         "boxCount": len(exported_boxes),
+        "hasIrregularMask": has_irregular_mask,
+        "arrowCount": arrow_count,
+        "hexCount": hex_count,
         "aspectRatio": aspect_ratio,
         "thinkingLevel": thinking_level,
-        "refCount": len(ref_paths),
+        "stylePreset": style_preset,
+        "refCount": len(ref_items),
         "message": "\n".join(lines),
         "meta": meta,
     }

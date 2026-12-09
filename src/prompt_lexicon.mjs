@@ -306,6 +306,41 @@ export const BUILTIN_LEXICON = [
     en: "Re-shade flat CG surfaces into authentic physical materials with satin Fresnel reflections and natural contact AO",
     tag: "换材质",
   },
+  {
+    id: "op-large-mask-swap",
+    category: "edit_ops",
+    label: "大面同材质无缝替换",
+    en: "Seamless large-area material replacement across the entire selected mask region, preserving edge seams, ambient occlusion, and natural light reflections",
+    tag: "换材质",
+  },
+  {
+    id: "op-lock-black-mask",
+    category: "edit_ops",
+    label: "严格锁定蒙版外建筑结构",
+    en: "Strictly edit inside the white mask region only; keep all black-masked architectural structure, perspective, mullions, and lighting completely untouched",
+    tag: "保原片肌理",
+  },
+  {
+    id: "op-cutout-alpha",
+    category: "edit_ops",
+    label: "提取纯透明 PNG 软装单品",
+    en: "Isolated single furniture or architectural object on pure transparent PNG background with native Alpha channel, no floor shadow or backdrop",
+    tag: "改造型",
+  },
+  {
+    id: "op-split-layers",
+    category: "edit_ops",
+    label: "按原构图拆分为对齐透明图层",
+    en: "Decompose into canvas-aligned transparent PNG layers while cleanly reconstructing occluded background surfaces",
+    tag: "改造型",
+  },
+  {
+    id: "op-font-specimen",
+    category: "edit_ops",
+    label: "按自定义字体样式替换文字",
+    en: "Replace signage typography strictly matching the font specimen reference style, stroke weight, material finish, and wall perspective",
+    tag: "去文字",
+  },
 
   // 6. 建筑镜头与收口细节
   {

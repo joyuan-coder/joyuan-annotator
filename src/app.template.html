@@ -94,7 +94,8 @@
     .btn-group .tb-btn {
       border: none;
       border-radius: 0;
-      padding: 4px 8px;
+      padding: 4px 7px;
+      font-size: 11.5px;
     }
     .btn-group .tb-btn + .tb-btn {
       border-left: 1px solid var(--color-border-primary, rgba(255,255,255,0.1));
@@ -772,6 +773,222 @@
       gap: 6px;
       flex-wrap: wrap;
     }
+
+    /* v2.0.0 Floating Sub-Toolbar, Task Modes, HEX Picker & Role Badges */
+    .sub-toolbar {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 15;
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+      max-width: calc(100% - 20px);
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(20, 22, 27, 0.88);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+      color: #f3f4f6;
+      font-size: 11.5px;
+    }
+    .sub-toolbar.open { display: flex; }
+    .sub-group {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .sub-group.active { display: inline-flex; }
+    .sub-toolbar input[type="range"] {
+      width: 68px;
+      accent-color: #3b82f6;
+      cursor: pointer;
+    }
+    .sub-toolbar .tb-btn {
+      padding: 2px 8px;
+      font-size: 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #f9fafb;
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .sub-toolbar .tb-btn.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+    .sub-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .sub-hint {
+      color: #cbd5e1;
+      white-space: nowrap;
+    }
+    .idmap-ctrl {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding-left: 6px;
+      border-left: 1px solid rgba(255, 255, 255, 0.18);
+    }
+    .idmap-ctrl.active { display: inline-flex; }
+
+    .mode-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--color-border-primary, rgba(255,255,255,0.08));
+      background: var(--color-background-secondary, #1b1d22);
+      flex-shrink: 0;
+    }
+    .mode-btn {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.12));
+      background: var(--color-background-primary, #141518);
+      color: var(--color-text-secondary, #9ca3af);
+      border-radius: 6px;
+      padding: 4px 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      text-align: center;
+      transition: all 0.12s;
+    }
+    .mode-btn:hover { color: var(--color-text-primary, #f3f4f6); border-color: #3b82f6; }
+    .mode-btn.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .mode-extra-panel {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--color-border-primary, rgba(255,255,255,0.08));
+      background: rgba(37, 99, 235, 0.06);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--color-text-primary, #f3f4f6);
+      flex-shrink: 0;
+    }
+    .mode-extra-panel.open { display: flex; }
+    .split-layer-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .split-chip {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.16));
+      background: var(--color-background-primary, #141518);
+      color: var(--color-text-secondary, #9ca3af);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .split-chip.active {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: #10b981;
+      color: #10b981;
+      font-weight: 600;
+    }
+
+    .box-shape-badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--color-background-tertiary, rgba(255,255,255,0.08));
+      color: var(--color-text-secondary, #9ca3af);
+      white-space: nowrap;
+    }
+    .box-tools-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .hex-picker-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 5px;
+      border-radius: 6px;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.12));
+      background: var(--color-background-secondary, #1b1d22);
+    }
+    .hex-swatch {
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      cursor: pointer;
+    }
+    .hex-text {
+      width: 66px;
+      border: none;
+      background: transparent;
+      color: var(--color-text-primary, #f3f4f6);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      outline: none;
+      text-transform: uppercase;
+    }
+    .mini-btn {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(255,255,255,0.14));
+      background: transparent;
+      color: var(--color-text-secondary, #9ca3af);
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-size: 10.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover { color: var(--color-text-primary, #f3f4f6); border-color: #3b82f6; }
+    .arrow-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      background: rgba(249, 115, 22, 0.14);
+      border: 1px solid rgba(249, 115, 22, 0.45);
+      color: #f97316;
+    }
+    .ref-role-pill {
+      appearance: none;
+      border: none;
+      border-radius: 999px;
+      padding: 1px 6px;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      background: rgba(37, 99, 235, 0.22);
+      color: #60a5fa;
+    }
+    .ref-role-pill.font {
+      background: rgba(168, 85, 247, 0.25);
+      color: #c084fc;
+    }
   </style>
 </head>
 <body>
@@ -787,7 +1004,11 @@
       </div>
       <div class="topbar-right">
         <div class="btn-group">
-          <button id="btnBoxTool" type="button" class="tb-btn active" title="框选工具：鼠标左键拖拽画半透明方框">框选</button>
+          <button id="btnBoxTool" type="button" class="tb-btn active" title="框选工具：拖拽半透明方框">框选</button>
+          <button id="btnPolyTool" type="button" class="tb-btn" title="多边形套索：点选斜透视墙面/地面轮廓，双击或点起点闭合">多边形</button>
+          <button id="btnBrushTool" type="button" class="tb-btn" title="自由画笔：涂抹弧形家具/绿植/灯具（生成精确黑白蒙版）">画笔</button>
+          <button id="btnWandTool" type="button" class="tb-btn" title="魔棒同色选区：点击选同色块，支持导入 Enscape/AI 通道图">魔棒</button>
+          <button id="btnArrowTool" type="button" class="tb-btn" title="移动箭头：从已标区域拖向目标位置画出移动箭头">箭头</button>
           <button id="btnPanTool" type="button" class="tb-btn" title="平移画布（也可按住空格或右键拖拽）">平移</button>
         </div>
         <div class="btn-group">
@@ -797,17 +1018,55 @@
           <button id="btnFit" type="button" class="tb-btn" title="适应窗口">适配</button>
         </div>
         <button id="btnCompare" type="button" class="tb-btn" style="display:none" title="按住查看原始高清底图">按住看原图</button>
-        <button id="btnUndo" type="button" class="tb-btn" disabled title="撤销上一个框">撤销</button>
-        <button id="btnClear" type="button" class="tb-btn" disabled title="清空所有框">清空</button>
+        <button id="btnUndo" type="button" class="tb-btn" disabled title="撤销上一个区域">撤销</button>
+        <button id="btnClear" type="button" class="tb-btn" disabled title="清空所有区域">清空</button>
       </div>
     </header>
 
     <main class="workspace">
       <section id="canvasWrap" class="canvas-pane">
         <canvas id="canvas"></canvas>
+
+        <div id="subToolbar" class="sub-toolbar">
+          <div id="subPoly" class="sub-group">
+            <span class="sub-hint">左键加顶点，双击或点起点闭合（Enter 闭合 / Esc 取消）</span>
+            <button id="btnPolyFinish" type="button" class="tb-btn active">闭合</button>
+            <button id="btnPolyCancel" type="button" class="tb-btn">取消</button>
+          </div>
+          <div id="subBrush" class="sub-group">
+            <span class="sub-hint">笔刷</span>
+            <input id="brushSizeRange" type="range" min="8" max="80" value="26" />
+            <span id="brushSizeVal" class="sub-hint">26px</span>
+            <span class="sub-hint">· 按住 Shift 可续涂同一选区</span>
+          </div>
+          <div id="subWand" class="sub-group">
+            <span class="sub-hint">容差</span>
+            <input id="wandTolRange" type="range" min="0" max="80" value="24" />
+            <span id="wandTolVal" class="sub-hint">24</span>
+            <label class="sub-check" title="取消勾选仅选连通色块；勾选则全图同色一并选中（适合大面统一换材质）">
+              <input id="wandGlobalCheck" type="checkbox" />
+              <span>全局同色</span>
+            </label>
+            <button id="btnLoadIdMap" type="button" class="tb-btn" title="载入 Enscape/SU 材质通道图或 AI 语义分割图，实现一键精准选材质">导入通道图</button>
+            <div id="idMapControls" class="idmap-ctrl">
+              <button id="btnWandSource" type="button" class="tb-btn active" title="切换魔棒采样源：通道图 / 原图">源:通道</button>
+              <span class="sub-hint">叠透</span>
+              <input id="idMapAlphaRange" type="range" min="0" max="100" value="48" />
+              <button id="btnClearIdMap" type="button" class="tb-btn" title="移除叠加通道图">×</button>
+            </div>
+          </div>
+          <div id="subArrow" class="sub-group">
+            <span class="sub-hint">按住鼠标从某个标注区域拖向目标位置，即可画出移动指引箭头</span>
+          </div>
+          <div id="subEyedropper" class="sub-group">
+            <span class="sub-hint">在图片上点击吸取真实像素 HEX 色号</span>
+            <button id="btnCancelEyedropper" type="button" class="tb-btn">取消</button>
+          </div>
+        </div>
+
         <div id="emptyState" class="empty-canvas">
-          <h3>JOYUAN 局部框选改图画板</h3>
-          <p>选择要修改的效果图或实景照片，用鼠标拖出半透明编号框并在右侧写下要求。</p>
+          <h3>JOYUAN 建筑与室内改图画板 v2</h3>
+          <p>支持矩形框、多边形、画笔、魔棒（+材质通道图）、箭头移动、HEX取色与透明抠图/拆图层。</p>
           <div class="empty-actions">
             <button id="btnEmptyPick" type="button" class="btn-primary" style="flex:none;padding:8px 16px">从电脑 / NAS 选图…</button>
             <button id="btnEmptyBrowse" type="button" class="btn-secondary">按文件夹浏览</button>
@@ -818,12 +1077,21 @@
 
       <aside class="side-panel">
         <div class="panel-head">
-          <span class="panel-head-title" title="滚轮缩放 · 按住空格拖拽平移">框选修改清单</span>
+          <span class="panel-head-title" title="滚轮缩放 · 按住空格拖拽平移">标注与修改清单</span>
           <div class="panel-head-actions">
             <button id="btnLexicon" type="button" class="tb-btn lexicon-trigger" title="展开/收起建筑与室内实拍提示词词库">✨ 词库助手 ▾</button>
             <span class="pill"><span id="boxCount">0</span> 处</span>
           </div>
         </div>
+
+        <div id="modeBar" class="mode-bar">
+          <button type="button" class="mode-btn active" data-mode="edit" title="多形态标注局部修改 + 黑白精准蒙版">局部改图</button>
+          <button type="button" class="mode-btn" data-mode="cutout" title="提取单品/家具为原生 Alpha 透明 PNG">透明抠图</button>
+          <button type="button" class="mode-btn" data-mode="split" title="整图或按标注拆分为多张对齐透明图层">一键拆层</button>
+          <button type="button" class="mode-btn" data-mode="segment" title="生成像素级 Color-ID 材质通道辅助图">材质通道</button>
+        </div>
+
+        <div id="modeExtraPanel" class="mode-extra-panel"></div>
 
         <div id="lexiconPanel" class="lexicon-panel">
           <div class="lexicon-toolbar">
@@ -858,23 +1126,23 @@
           </div>
           <div class="opt-row">
             <label for="thinkingLevel">思考</label>
-            <select id="thinkingLevel" class="select-input" style="flex:1" title="Banana 3 视觉思考深度：复杂多框修改或锁透视建议 high">
+            <select id="thinkingLevel" class="select-input" style="flex:1" title="Banana 3 视觉思考深度：复杂选区、透明通道或锁透视建议 high">
               <option value="auto" selected>auto 自动</option>
               <option value="high">high 深度精修</option>
               <option value="medium">medium 均衡</option>
               <option value="low">low 快速</option>
               <option value="minimal">minimal 极速</option>
             </select>
-            <button id="btnAddRef" type="button" class="tb-btn" style="padding:3px 8px;font-size:11px;flex-shrink:0" title="挂载 1–3 张材质/软装/风格参考图（IMAGE 3+）">+ 参考图</button>
+            <button id="btnAddRef" type="button" class="tb-btn" style="padding:3px 8px;font-size:11px;flex-shrink:0" title="挂载 1–3 张材质/软装/字体样式参考图（点标签可切材质或字体）">+ 参考图</button>
           </div>
           <div id="refChipRow" class="ref-chip-row"></div>
-          <label class="check-row" title="AI改完后自动用框选精确坐标做局部无损羽化回贴，框外100%保留原片像素清晰度">
+          <label id="restoreCompositeRow" class="check-row" title="AI改完后自动按导出的精确黑白蒙版做局部无损羽化回贴，选区外100%保留原片像素清晰度">
             <input id="restoreComposite" type="checkbox" />
-            <span>改完后框外自动回贴原片像素（保原片清晰度）</span>
+            <span>改完后选区外自动回贴原片像素（保原片清晰度）</span>
           </label>
           <div class="action-row">
             <button id="btnSend" type="button" class="btn-primary" disabled>发送到对话开始改图</button>
-            <button id="btnCopy" type="button" class="btn-secondary" disabled title="保存标号图并复制结构化指令">仅复制</button>
+            <button id="btnCopy" type="button" class="btn-secondary" disabled title="保存标注图/黑白蒙版并复制结构化指令">仅复制</button>
           </div>
         </div>
       </aside>
