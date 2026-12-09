@@ -56,6 +56,9 @@ const state = {
   lexFormat: "both", // "both" | "zh" | "en"
   lexTarget: "auto", // "auto" | "box" | "global"
   customLexicon: [],
+  refImages: [],
+  thinkingTouched: false,
+  autoHighNotified: false,
   updateInfo: null,
   updating: false,
   busy: false,
@@ -91,6 +94,9 @@ const btnDirUp = $("btnDirUp");
 const globalNoteInput = $("globalNote");
 const sizeTierSelect = $("sizeTier");
 const stylePresetSelect = $("stylePreset");
+const thinkingSelect = $("thinkingLevel");
+const btnAddRef = $("btnAddRef");
+const refChipRow = $("refChipRow");
 const restoreCheck = $("restoreComposite");
 const toastEl = $("toast");
 const btnLexicon = $("btnLexicon");
@@ -130,16 +136,108 @@ function setBusy(flag, label = "") {
   }
 }
 
+function updateSendButtonLabel() {
+  const tier = (sizeTierSelect?.value || "1K").toUpperCase();
+  const isHighTier = tier === "4K" || tier === "8K";
+  btnSend.classList.toggle("high-tier", isHighTier);
+  if (state.canMessage) {
+    btnSend.textContent = isHighTier ? `发送到对话（确认 ${tier}）` : "发送到对话开始改图";
+    btnSend.title = isHighTier
+      ? `高分辨率档位（${tier}）消耗较高，请确认已选好红框与修改要求`
+      : "自动导出红框编号图和精确坐标，并直接发送到当前对话触发改图";
+  } else {
+    btnSend.textContent = isHighTier ? `导出并复制（确认 ${tier}）` : "导出标号图并复制指令";
+    btnSend.title = "当前为独立全局视图，将导出标号图并复制指令到剪贴板";
+  }
+}
+
 function updateCapabilitiesUI() {
   const caps = app.getHostCapabilities?.() || {};
   state.canMessage = Boolean(caps.message);
   state.canUpdateContext = Boolean(caps.updateModelContext);
-  if (state.canMessage) {
-    btnSend.textContent = "发送到对话开始改图";
-    btnSend.title = "自动导出红框编号图和精确坐标，并直接发送到当前对话触发改图";
-  } else {
-    btnSend.textContent = "导出标号图并复制指令";
-    btnSend.title = "当前为独立全局视图，将导出标号图并复制指令到剪贴板";
+  updateSendButtonLabel();
+}
+
+function maybeAutoRecommendThinking() {
+  if (!thinkingSelect || state.thinkingTouched) return;
+  const needHigh =
+    state.boxes.length >= 2 ||
+    state.refImages.length > 0 ||
+    state.boxes.some((b) => b.tag === "保原片肌理" || b.tag === "去文字");
+  if (needHigh && thinkingSelect.value !== "high") {
+    thinkingSelect.value = "high";
+    if (!state.autoHighNotified) {
+      state.autoHighNotified = true;
+      showToast("多框/高精度修改，已自动推荐深度思考（high）", "info", 2200);
+    }
+  }
+}
+
+function renderRefChips() {
+  if (!refChipRow) return;
+  refChipRow.innerHTML = "";
+  refChipRow.classList.toggle("has-items", state.refImages.length > 0);
+  if (btnAddRef) {
+    btnAddRef.textContent = state.refImages.length ? `+ 参考图 (${state.refImages.length}/3)` : "+ 参考图";
+  }
+  state.refImages.forEach((item, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "ref-chip";
+    chip.title = item.path;
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "ref-chip-name";
+    nameSpan.textContent = `图${idx + 3}: ${item.name}`;
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ref-chip-del";
+    delBtn.textContent = "×";
+    delBtn.title = "移除此参考图";
+    delBtn.addEventListener("click", () => {
+      state.refImages = state.refImages.filter((_, i) => i !== idx);
+      renderRefChips();
+    });
+    chip.appendChild(nameSpan);
+    chip.appendChild(delBtn);
+    refChipRow.appendChild(chip);
+  });
+}
+
+async function addReferenceImageViaDialog() {
+  if (state.busy) return;
+  if (state.refImages.length >= 3) {
+    showToast("最多支持挂载 3 张材质/风格参考图", "warn", 2400);
+    return;
+  }
+  setBusy(true, "正在选择材质/风格参考图...");
+  try {
+    const res = await app.callServerTool({
+      name: "app_pick_file",
+      arguments: { initialDir: state.projectDir || "" },
+    });
+    const data = res.structuredContent || {};
+    if (!data.ok) {
+      showToast(data.error || "无法打开选图窗口", "error", 4000);
+      return;
+    }
+    if (data.cancelled || !data.path) return;
+    const picked = data.path;
+    if (state.imagePath && picked.toLowerCase() === state.imagePath.toLowerCase()) {
+      showToast("不能把待改原图本身挂为额外参考图", "warn", 2600);
+      return;
+    }
+    if (state.refImages.some((r) => r.path.toLowerCase() === picked.toLowerCase())) {
+      showToast("该参考图已挂载", "info", 1800);
+      return;
+    }
+    const baseName = picked.split(/[\\/]/).pop() || picked;
+    state.refImages.push({ path: picked, name: baseName });
+    renderRefChips();
+    maybeAutoRecommendThinking();
+    showToast(`已挂载参考图：${baseName}`, "success", 2000);
+  } catch (err) {
+    showToast(`选图失败: ${err?.message || err}`, "error", 4000);
+  } finally {
+    setBusy(false);
   }
 }
 
@@ -430,6 +528,7 @@ function renderBoxList(focusUid = null) {
         b.tag = b.tag === tagName ? "" : tagName;
         state.selectedUid = b.uid;
         renderBoxList();
+        maybeAutoRecommendThinking();
         draw();
       });
       tagsRow.appendChild(btn);
@@ -626,6 +725,11 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.imgEl = imgEl;
     state.boxes = [];
     state.selectedUid = null;
+    state.refImages = [];
+    state.thinkingTouched = false;
+    state.autoHighNotified = false;
+    if (thinkingSelect) thinkingSelect.value = "auto";
+    renderRefChips();
     state.comparingBase = false;
     state.baseImgEl = null;
     state.baseImagePath = baseImagePath || "";
@@ -860,8 +964,10 @@ async function exportAndDispatch(copyOnly = false) {
       arguments: {
         imagePath: state.imagePath,
         baseImagePath: state.baseImagePath || undefined,
+        refImagePaths: state.refImages.map((r) => r.path),
         globalNote,
         sizeTier: sizeTierSelect.value,
+        thinkingLevel: thinkingSelect ? thinkingSelect.value : "auto",
         stylePreset: stylePresetSelect.value,
         restoreComposite: restoreCheck.checked,
         boxes: state.boxes.map((b) => ({
@@ -1058,6 +1164,7 @@ canvas.addEventListener("pointerup", (e) => {
       state.selectedUid = uid;
       renderBoxList(uid);
       renderLexiconHeader();
+      maybeAutoRecommendThinking();
     }
   } else if (state.dragMode === "move" || state.dragMode === "resize") {
     renderBoxList();
@@ -1169,6 +1276,17 @@ directPathInput.addEventListener("keydown", (e) => {
 
 btnSend.addEventListener("click", () => exportAndDispatch(false));
 btnCopy.addEventListener("click", () => exportAndDispatch(true));
+if (sizeTierSelect) {
+  sizeTierSelect.addEventListener("change", () => updateSendButtonLabel());
+}
+if (thinkingSelect) {
+  thinkingSelect.addEventListener("change", () => {
+    state.thinkingTouched = true;
+  });
+}
+if (btnAddRef) {
+  btnAddRef.addEventListener("click", () => addReferenceImageViaDialog());
+}
 
 const ONLINE_UPGRADE_CMD = "irm https://raw.githubusercontent.com/joyuan-coder/joyuan-annotator/main/scripts/install.ps1 | iex";
 
@@ -1314,7 +1432,7 @@ if (lexTargetBtn) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "1.2.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "1.3.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;

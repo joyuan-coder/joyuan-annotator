@@ -402,7 +402,43 @@
       transition: filter 0.12s;
     }
     .btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+    .btn-primary.high-tier { background: #d97706; }
     .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+    .ref-chip-row {
+      display: none;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .ref-chip-row.has-items { display: flex; }
+    .ref-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      color: var(--color-text-primary, #f3f4f6);
+    }
+    .ref-chip-name {
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ref-chip-del {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--color-text-secondary, #9ca3af);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .ref-chip-del:hover { color: #ef4444; }
     .btn-secondary {
       appearance: none;
       border: 1px solid var(--color-border-primary, rgba(255,255,255,0.16));
@@ -809,6 +845,7 @@
               <option value="1K" selected>1K 确认小图</option>
               <option value="2K">2K 高清交付</option>
               <option value="4K">4K 超清大图</option>
+              <option value="8K">8K 印刷超清</option>
             </select>
             <label for="stylePreset">质感</label>
             <select id="stylePreset" class="select-input" style="flex:1">
@@ -819,6 +856,18 @@
               <option value="raw">raw 关闭预设</option>
             </select>
           </div>
+          <div class="opt-row">
+            <label for="thinkingLevel">思考</label>
+            <select id="thinkingLevel" class="select-input" style="flex:1" title="Banana 3 视觉思考深度：复杂多框修改或锁透视建议 high">
+              <option value="auto" selected>auto 自动</option>
+              <option value="high">high 深度精修</option>
+              <option value="medium">medium 均衡</option>
+              <option value="low">low 快速</option>
+              <option value="minimal">minimal 极速</option>
+            </select>
+            <button id="btnAddRef" type="button" class="tb-btn" style="padding:3px 8px;font-size:11px;flex-shrink:0" title="挂载 1–3 张材质/软装/风格参考图（IMAGE 3+）">+ 参考图</button>
+          </div>
+          <div id="refChipRow" class="ref-chip-row"></div>
           <label class="check-row" title="AI改完后自动用框选精确坐标做局部无损羽化回贴，框外100%保留原片像素清晰度">
             <input id="restoreComposite" type="checkbox" />
             <span>改完后框外自动回贴原片像素（保原片清晰度）</span>

@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -36,6 +37,35 @@ GITHUB_REPO = "joyuan-coder/joyuan-annotator"
 RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 UPDATE_CACHE_TTL_SEC = 86400
+
+ASPECT_RATIO_TABLE: list[tuple[str, float]] = [
+    ("16:9", 16.0 / 9.0),
+    ("3:2", 3.0 / 2.0),
+    ("4:3", 4.0 / 3.0),
+    ("5:4", 5.0 / 4.0),
+    ("1:1", 1.0),
+    ("4:5", 4.0 / 5.0),
+    ("3:4", 3.0 / 4.0),
+    ("2:3", 2.0 / 3.0),
+    ("9:16", 9.0 / 16.0),
+    ("21:9", 21.0 / 9.0),
+    ("4:1", 4.0),
+    ("1:4", 0.25),
+]
+
+
+def infer_aspect_ratio(w: int, h: int) -> str:
+    if w <= 0 or h <= 0:
+        return "16:9"
+    ratio = float(w) / float(h)
+    best_name = "16:9"
+    best_diff = float("inf")
+    for name, target in ASPECT_RATIO_TABLE:
+        diff = abs(math.log(ratio / target))
+        if diff < best_diff:
+            best_diff = diff
+            best_name = name
+    return best_name
 
 
 def load_local_config() -> dict:
@@ -352,10 +382,32 @@ def cmd_export(req: dict) -> dict:
     boxes = req.get("boxes") or []
     global_note = (req.get("globalNote") or "").strip()
     size_tier = (req.get("sizeTier") or "1K").upper()
-    if size_tier not in ("1K", "2K", "4K"):
+    if size_tier not in ("1K", "2K", "4K", "8K"):
         size_tier = "1K"
+    thinking_level = (req.get("thinkingLevel") or "auto").strip().lower()
+    if thinking_level not in ("auto", "minimal", "low", "medium", "high"):
+        thinking_level = "auto"
     style_preset = (req.get("stylePreset") or "auto").strip()
     restore_composite = bool(req.get("restoreComposite", False))
+
+    raw_refs = req.get("refImagePaths") or []
+    ref_paths: list[Path] = []
+    seen_refs: set[str] = {str(img_path.resolve()).lower()}
+    if isinstance(raw_refs, list):
+        for rr in raw_refs:
+            s_rr = str(rr or "").strip()
+            if not s_rr:
+                continue
+            rp = normalize_path(s_rr)
+            if not rp.is_file():
+                continue
+            key = str(rp.resolve()).lower()
+            if key in seen_refs:
+                continue
+            seen_refs.add(key)
+            ref_paths.append(rp)
+            if len(ref_paths) >= 3:
+                break
 
     if not boxes and not global_note:
         return {"ok": False, "error": "请至少框选一个修改区域，或填写整图修改说明。"}
@@ -364,6 +416,7 @@ def cmd_export(req: dict) -> dict:
         src_img = ImageOps.exif_transpose(raw_img)
         src_img.load()
     orig_w, orig_h = src_img.size
+    aspect_ratio = infer_aspect_ratio(orig_w, orig_h)
 
     max_render_edge = 2048
     if max(orig_w, orig_h) > max_render_edge:
@@ -456,9 +509,12 @@ def cmd_export(req: dict) -> dict:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "source_image": str(img_path.resolve()),
         "base_hd_image": str(base_path.resolve()) if base_path else "",
+        "ref_images": [str(rp.resolve()) for rp in ref_paths],
         "annotated_image": str(ann_png.resolve()),
         "orig_size": {"width": orig_w, "height": orig_h},
+        "aspect_ratio": aspect_ratio,
         "size_tier": size_tier,
+        "thinking_level": thinking_level,
         "style_preset": style_preset,
         "restore_composite": restore_composite,
         "global_note": global_note,
@@ -471,9 +527,9 @@ def cmd_export(req: dict) -> dict:
     composite_cmd = (os.environ.get("JOYUAN_ANNOTATOR_COMPOSITE_CMD") or cfg.get("compositeCmd") or "").strip()
 
     first_line = (
-        f"请通过 **{prompt_engine}** 按我在改图画板里的编号框选修改这张图（目标规格：**`{size_tier}`**，质感预设：`--style {style_preset}`）："
+        f"请通过 **{prompt_engine}** 按我在改图画板里的编号框选修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
         if prompt_engine
-        else f"请按我在改图画板里的编号框选局部修改这张图（目标规格：**`{size_tier}`**，质感预设：`{style_preset}`）："
+        else f"请按我在改图画板里的编号框选局部修改这张图（目标规格：**`{size_tier}`**，画幅：`--aspect {aspect_ratio}`，思考深度：`--thinking {thinking_level}`，质感预设：`{style_preset}`）："
     )
 
     lines: list[str] = [
@@ -482,6 +538,10 @@ def cmd_export(req: dict) -> dict:
         f"- **干净待改原图（`IMAGE 1`）**：`{img_path.resolve()}`（`{orig_w}x{orig_h}`）",
         f"- **红框编号指引图（`IMAGE 2`，仅定位参考，成图必须彻底移除所有红框与编号）**：`{ann_png.resolve()}`",
     ]
+    for r_idx, rp in enumerate(ref_paths, start=1):
+        lines.append(
+            f"- **材质/风格参考图 {r_idx}（`IMAGE {r_idx + 2}`，仅提取其指定材质、软装或造型迁移至对应红框，严禁带入无关建筑结构）**：`{rp.resolve()}`"
+        )
     if base_path and base_path.resolve() != img_path.resolve():
         lines.append(f"- **原始高清底图（如需升 2K/4K 主次反转锚定或原片回贴）**：`{base_path.resolve()}`")
     lines.append(f"- **精确像素坐标文件**：`{ann_json.resolve()}`")
@@ -512,6 +572,9 @@ def cmd_export(req: dict) -> dict:
         "annotatedImagePath": str(ann_png.resolve()),
         "annotationJsonPath": str(ann_json.resolve()),
         "boxCount": len(exported_boxes),
+        "aspectRatio": aspect_ratio,
+        "thinkingLevel": thinking_level,
+        "refCount": len(ref_paths),
         "message": "\n".join(lines),
         "meta": meta,
     }

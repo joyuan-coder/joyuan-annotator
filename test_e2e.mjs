@@ -12,15 +12,17 @@ assert.ok(fs.existsSync(serverPath), `Built server not found at ${serverPath}. R
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "joyuan-annotator-e2e-"));
 const testImg = path.join(tmpDir, "sample_room.png");
+const refImg = path.join(tmpDir, "ref_material.png");
 
-// Generate a synthetic 800x600 test image via Python + Pillow so tests require no external files
+// Generate synthetic 800x600 base and 400x400 reference images via Python + Pillow
 const pyCmd = process.platform === "win32" ? "python" : "python3";
 const gen = spawnSync(
   pyCmd,
   [
     "-c",
-    "from PIL import Image, ImageDraw; import sys; img = Image.new('RGB', (800, 600), (232, 228, 220)); d = ImageDraw.Draw(img); d.rectangle([120, 140, 680, 520], outline=(110, 95, 80), width=4); img.save(sys.argv[1])",
+    "from PIL import Image, ImageDraw; import sys; img = Image.new('RGB', (800, 600), (232, 228, 220)); d = ImageDraw.Draw(img); d.rectangle([120, 140, 680, 520], outline=(110, 95, 80), width=4); img.save(sys.argv[1]); ref = Image.new('RGB', (400, 400), (160, 145, 125)); ref.save(sys.argv[2])",
     testImg,
+    refImg,
   ],
   { encoding: "utf8", windowsHide: true }
 );
@@ -90,6 +92,8 @@ try {
   assert.ok(c0?.text?.includes("lexiconPanel"), "app.html missing lexiconPanel UI");
   assert.ok(c0?.text?.includes("btnUpdateBadge"), "app.html missing btnUpdateBadge UI");
   assert.ok(c0?.text?.includes("updatePopover"), "app.html missing updatePopover UI");
+  assert.ok(c0?.text?.includes("thinkingLevel"), "app.html missing thinkingLevel select");
+  assert.ok(c0?.text?.includes("btnAddRef"), "app.html missing btnAddRef button");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -136,7 +140,9 @@ try {
     name: "app_export_annotations",
     arguments: {
       imagePath: testImg,
-      sizeTier: "1K",
+      refImagePaths: [refImg],
+      sizeTier: "8K",
+      thinkingLevel: "high",
       stylePreset: "arch-render-enhance",
       restoreComposite: true,
       globalNote: "保持4000K柔和日光质感",
@@ -149,6 +155,13 @@ try {
   const ed = expRes.result?.structuredContent;
   assert.equal(ed?.ok, true, `app_export_annotations failed: ${JSON.stringify(ed)}`);
   assert.equal(ed.boxCount, 2);
+  assert.equal(ed.aspectRatio, "4:3");
+  assert.equal(ed.thinkingLevel, "high");
+  assert.equal(ed.refCount, 1);
+  assert.ok(ed.message.includes("--aspect 4:3"), "missing inferred --aspect 4:3");
+  assert.ok(ed.message.includes("--thinking high"), "missing --thinking high");
+  assert.ok(ed.message.includes("8K"), "missing 8K tier");
+  assert.ok(ed.message.includes("IMAGE 3"), "missing IMAGE 3 reference image");
   assert.ok(fs.existsSync(ed.annotatedImagePath), "annotated image file missing");
   assert.ok(fs.existsSync(ed.annotationJsonPath), "annotation json file missing");
   console.log("7. EXPORT:", { ok: ed.ok, boxCount: ed.boxCount, png: ed.annotatedImagePath, json: ed.annotationJsonPath });

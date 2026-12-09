@@ -163,7 +163,7 @@ function getCurrentPluginVersion() {
 
 const server = new McpServer({
   name: "joyuan-annotator",
-  version: "1.2.0",
+  version: "1.3.0",
 });
 
 // UI Resource (SEP-1865 / Antigravity MCP Apps)
@@ -455,8 +455,10 @@ server.registerTool(
     inputSchema: {
       imagePath: z.string(),
       baseImagePath: z.string().optional(),
+      refImagePaths: z.array(z.string()).max(3).optional(),
       globalNote: z.string().optional(),
-      sizeTier: z.enum(["1K", "2K", "4K"]).optional(),
+      sizeTier: z.enum(["1K", "2K", "4K", "8K"]).optional(),
+      thinkingLevel: z.enum(["auto", "minimal", "low", "medium", "high"]).optional(),
       stylePreset: z.string().optional(),
       restoreComposite: z.boolean().optional(),
       boxes: z.array(
