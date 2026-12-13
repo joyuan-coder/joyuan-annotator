@@ -1,6 +1,6 @@
 # JOYUAN 改图画板（`joyuan-annotator`）
 
-[![M8ven Verified](https://m8ven.ai/badge/mcp/joyuan-coder/joyuan-annotator?variant=verified)](https://m8ven.ai/mcp/joyuan-coder/joyuan-annotator)
+[![M8ven Score](https://m8ven.ai/badge/mcp/joyuan-coder-joyuan-annotator-j3z9hp?v=218f0c9114fef2ac908d77daa6b2a733)](https://m8ven.ai/mcp/joyuan-coder-joyuan-annotator-j3z9hp?s=readme)
 
 > 📖 **第一次使用？** 请先查看 [**新手功能使用指南（USER_GUIDE.md）**](./docs/USER_GUIDE.md) — 30 秒看懂 6 合一选区、通道图魔棒、词库选词到一键出图的全流程。
 >
