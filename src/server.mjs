@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { z } from "zod";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -13,6 +13,12 @@ const __dirname = path.dirname(__filename);
 const APP_URI = "ui://joyuan-annotator/app.html";
 const APP_HTML_PATH = process.env.JOYUAN_ANNOTATOR_HTML || path.join(__dirname, "app.html");
 const HELPER_PY_PATH = path.join(__dirname, "image_helper.py");
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".agy-memory", "_annotations", "#recycle"]);
+const GITHUB_REPO = "joyuan-coder/joyuan-annotator";
+const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const ALLOWED_DOWNLOAD_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+const UPDATE_CACHE_TTL_SEC = 86400;
 
 function findPythonExe() {
   const candidates = [];
@@ -102,7 +108,28 @@ function expandDirPlaceholders(raw) {
   return s;
 }
 
-function defaultProjectDir() {
+function normalizeInputPath(raw) {
+  const s = String(raw || "").trim().replace(/^["']|["']$/g, "");
+  if (!s) return "";
+  if (s.toLowerCase().startsWith("file://")) {
+    try {
+      const u = new URL(s);
+      let p = decodeURIComponent(u.pathname || "");
+      if (process.platform === "win32" && /^\/[A-Za-z]:\//.test(p)) {
+        p = p.slice(1);
+      }
+      if (u.hostname) {
+        p = `\\\\${u.hostname}${p.replace(/\//g, "\\")}`;
+      }
+      return p;
+    } catch {
+      return s;
+    }
+  }
+  return s;
+}
+
+function getDefaultDirs() {
   const envDirs = (process.env.JOYUAN_ANNOTATOR_DEFAULT_DIRS || "")
     .split(/[;,]/)
     .map((s) => expandDirPlaceholders(s))
@@ -111,14 +138,35 @@ function defaultProjectDir() {
   const cfgDirs = Array.isArray(cfg.defaultDirs)
     ? cfg.defaultDirs.map((s) => expandDirPlaceholders(s)).filter(Boolean)
     : [];
-  const candidates = [
+  return [
     ...envDirs,
     ...cfgDirs,
     process.cwd(),
     path.join(os.homedir(), "Pictures"),
     os.homedir(),
-  ];
-  for (const p of candidates) {
+  ].filter(Boolean);
+}
+
+function getLedgerPaths() {
+  const envLedgers = (process.env.JOYUAN_ANNOTATOR_LEDGER_PATHS || "")
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const cfgLedgers = loadLocalConfig().ledgerPaths;
+  const fromCfg = Array.isArray(cfgLedgers)
+    ? cfgLedgers.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  return [...envLedgers, ...fromCfg];
+}
+
+function formatLocalDateTime(ms) {
+  const d = new Date(ms);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function defaultProjectDir() {
+  for (const p of getDefaultDirs()) {
     try {
       if (fs.existsSync(p)) return p;
     } catch {
@@ -126,6 +174,263 @@ function defaultProjectDir() {
     }
   }
   return process.cwd();
+}
+
+function browseDirectoryNative(rawDirPath) {
+  let target = String(rawDirPath || "").trim();
+  if (!target) {
+    for (const fallback of getDefaultDirs()) {
+      try {
+        if (fs.existsSync(fallback) && fs.statSync(fallback).isDirectory()) {
+          target = fallback;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  let root = normalizeInputPath(target);
+  try {
+    if (root && fs.existsSync(root) && fs.statSync(root).isFile()) {
+      root = path.dirname(root);
+    }
+    if (!root || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      return { ok: false, error: `目录不存在: ${root}` };
+    }
+  } catch (err) {
+    return { ok: false, error: `读取目录失败: ${err?.message || err}` };
+  }
+
+  const rootResolved = path.resolve(root);
+  const parentCandidate = path.dirname(rootResolved);
+  const parentDir = parentCandidate !== rootResolved ? parentCandidate : "";
+  const folders = [];
+  const images = [];
+
+  try {
+    const entries = fs.readdirSync(rootResolved, { withFileTypes: true });
+    for (const entry of entries) {
+      const name = entry.name;
+      if (name.startsWith(".") || SKIP_DIRS.has(name) || entry.isSymbolicLink()) continue;
+      const fullPath = path.join(rootResolved, name);
+      try {
+        if (entry.isDirectory()) {
+          folders.push({ name, path: fullPath });
+        } else if (entry.isFile()) {
+          const ext = path.extname(name).toLowerCase();
+          if (IMAGE_EXTS.has(ext)) {
+            const st = fs.statSync(fullPath);
+            images.push({
+              path: fullPath,
+              name,
+              sizeBytes: st.size,
+              mtime: formatLocalDateTime(st.mtimeMs),
+              _mtimeMs: st.mtimeMs,
+            });
+          }
+        }
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+  } catch (err) {
+    return { ok: false, error: `读取目录失败: ${err?.message || err}` };
+  }
+
+  const isYearDir = /^\d{4}$/.test(path.basename(rootResolved));
+  folders.sort((a, b) =>
+    isYearDir
+      ? b.name.toLowerCase().localeCompare(a.name.toLowerCase())
+      : a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+  );
+  images.sort((a, b) => b._mtimeMs - a._mtimeMs);
+
+  return {
+    ok: true,
+    dir: rootResolved,
+    parentDir,
+    folders: folders.slice(0, 120),
+    images: images.slice(0, 120).map(({ _mtimeMs, ...rest }) => rest),
+  };
+}
+
+function listRecentImagesNative(limit = 16) {
+  const maxItems = Math.max(1, Number(limit) || 16);
+  const ledgerFile = getLedgerPaths().find((p) => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (!ledgerFile) return { ok: true, images: [] };
+
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
+  } catch {
+    return { ok: true, images: [] };
+  }
+
+  const months = data?.months || {};
+  const allEntries = [];
+  for (const mkey of Object.keys(months).sort().reverse()) {
+    const entries = months[mkey]?.entries;
+    if (Array.isArray(entries)) allEntries.push(...entries);
+  }
+
+  const seen = new Set();
+  const recentImages = [];
+  for (let i = allEntries.length - 1; i >= 0; i--) {
+    const ent = allEntries[i];
+    const rawOut = String(ent?.output || "").trim();
+    if (!rawOut) continue;
+    const normKey = rawOut.toLowerCase();
+    if (seen.has(normKey)) continue;
+    try {
+      if (!fs.existsSync(rawOut) || !fs.statSync(rawOut).isFile()) continue;
+      seen.add(normKey);
+      const st = fs.statSync(rawOut);
+      const resolved = path.resolve(rawOut);
+      const parts = resolved.split(path.sep).filter(Boolean);
+      const name = path.basename(resolved);
+      const shortHint = parts.length >= 3 ? parts.slice(-3).join("/") : name;
+      recentImages.push({
+        path: rawOut,
+        name,
+        hint: shortHint,
+        sizeTier: String(ent?.size_tier || ""),
+        sizeBytes: st.size,
+        mtime: String(ent?.timestamp || "").slice(0, 16).replace("T", " "),
+      });
+      if (recentImages.length >= maxItems) break;
+    } catch {
+      // ignore invalid paths
+    }
+  }
+
+  return { ok: true, images: recentImages };
+}
+
+function parseSemver(ver) {
+  const cleaned = String(ver || "").trim().replace(/^[vV]/, "").split("-", 1)[0];
+  const parts = cleaned.split(".");
+  if (parts.length !== 3) return [0, 0, 0];
+  const nums = parts.map((x) => Number.parseInt(x, 10));
+  return nums.every((n) => Number.isFinite(n) && n >= 0) ? nums : [0, 0, 0];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function getUpdateCachePath() {
+  return path.join(os.homedir(), ".gemini", "plugin_data", "joyuan-annotator", "update_check_cache.json");
+}
+
+function writeUpdateCache(payload) {
+  try {
+    const fp = getUpdateCachePath();
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp, JSON.stringify(payload, null, 2), "utf8");
+  } catch {
+    // ignore cache write failure
+  }
+}
+
+async function checkUpdateNative(currentVersion, force = false) {
+  const cleanCur = String(currentVersion || "0.0.0").trim().replace(/^[vV]/, "");
+  const cfg = loadLocalConfig();
+  if (process.env.JOYUAN_ANNOTATOR_NO_UPDATE_CHECK === "1" || cfg.checkUpdates === false) {
+    return {
+      ok: true,
+      checked: false,
+      disabled: true,
+      currentVersion: cleanCur,
+      hasUpdate: false,
+    };
+  }
+
+  const cachePath = getUpdateCachePath();
+  const nowSec = Date.now() / 1000;
+  if (!force && fs.existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+      if (nowSec - Number(cached?.checkedAt || 0) < UPDATE_CACHE_TTL_SEC) {
+        const latestVer = String(cached?.latestVersion || "").replace(/^[vV]/, "");
+        return {
+          ok: true,
+          checked: true,
+          fromCache: true,
+          currentVersion: cleanCur,
+          latestVersion: latestVer,
+          hasUpdate: compareSemver(latestVer, cleanCur) > 0,
+          releaseUrl: String(cached?.releaseUrl || ""),
+          downloadUrl: String(cached?.downloadUrl || ""),
+          releaseNotes: String(cached?.releaseNotes || ""),
+        };
+      }
+    } catch {
+      // fall through to live query
+    }
+  }
+
+  let data;
+  try {
+    const resp = await fetch(RELEASE_API_URL, {
+      headers: {
+        "User-Agent": `joyuan-annotator/${cleanCur}`,
+        Accept: "application/vnd.github+json",
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) {
+      return { ok: true, checked: false, currentVersion: cleanCur, hasUpdate: false };
+    }
+    data = await resp.json();
+  } catch {
+    return { ok: true, checked: false, currentVersion: cleanCur, hasUpdate: false };
+  }
+
+  const latestVer = String(data?.tag_name || "").trim().replace(/^[vV]/, "");
+  const releaseUrl = String(data?.html_url || `https://github.com/${GITHUB_REPO}/releases`).trim();
+  const notesRaw = String(data?.body || "").trim();
+  const releaseNotes = notesRaw.length > 400 ? `${notesRaw.slice(0, 400)}...` : notesRaw;
+
+  let downloadUrl = "";
+  for (const asset of Array.isArray(data?.assets) ? data.assets : []) {
+    const cand = String(asset?.browser_download_url || "").trim();
+    if (cand.startsWith(ALLOWED_DOWNLOAD_PREFIX) && cand.toLowerCase().endsWith(".zip")) {
+      downloadUrl = cand;
+      break;
+    }
+  }
+
+  writeUpdateCache({
+    checkedAt: nowSec,
+    latestVersion: latestVer,
+    releaseUrl,
+    downloadUrl,
+    releaseNotes,
+  });
+
+  return {
+    ok: true,
+    checked: true,
+    fromCache: false,
+    currentVersion: cleanCur,
+    latestVersion: latestVer,
+    hasUpdate: compareSemver(latestVer, cleanCur) > 0,
+    releaseUrl,
+    downloadUrl,
+    releaseNotes,
+  };
 }
 
 function getCustomLexicon() {
@@ -260,6 +565,12 @@ server.registerTool(
       projectDir: z.string().optional().describe("可选：项目目录路径，便于在画板内快速切换该项目下其他图片"),
       title: z.string().optional().describe("可选：本次改图任务标题"),
     },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     _meta: {
       ui: {
         resourceUri: APP_URI,
@@ -286,7 +597,7 @@ server.registerTool(
     let recentImages = [];
     if (!imagePath) {
       try {
-        const recRes = await runHelper({ action: "recent", limit: 12 });
+        const recRes = listRecentImagesNative(12);
         if (recRes?.ok && Array.isArray(recRes.images)) {
           recentImages = recRes.images;
         }
@@ -321,10 +632,17 @@ server.registerTool(
   "app_load_image",
   {
     title: "Load Image Preview",
-    description: "App-only: load a crisp preview DataURL and original dimensions for a local or network image.",
+    description:
+      "App-only: execute the bundled local Python Pillow helper to read, resize, and encode a local or network image into a preview DataURL with original dimensions.",
     inputSchema: {
       imagePath: z.string().describe("Image path"),
       maxEdge: z.number().optional().describe("Max preview edge in pixels (default 1600)"),
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
     _meta: {
       ui: {
@@ -342,14 +660,21 @@ server.registerTool(
   }
 );
 
-// 3. App-only tool: fast single-level directory & image browser
+// 3. App-only tool: fast single-level directory & image browser (pure Node.js)
 server.registerTool(
   "app_browse_images",
   {
     title: "Browse Directory Images",
-    description: "App-only: fast single-level list of subfolders and images inside a directory.",
+    description:
+      "App-only: read-only single-level directory listing of subfolders and image files inside a local or network directory.",
     inputSchema: {
       dirPath: z.string().optional().describe("Directory path to browse"),
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
     _meta: {
       ui: {
@@ -358,10 +683,7 @@ server.registerTool(
     },
   },
   async ({ dirPath }) => {
-    const res = await runHelper({
-      action: "browse",
-      dirPath: dirPath || defaultProjectDir(),
-    });
+    const res = browseDirectoryNative(dirPath || defaultProjectDir());
     return {
       content: [{ type: "text", text: res.ok ? `Browsed ${res.dir}` : res.error || "Failed" }],
       structuredContent: res,
@@ -370,14 +692,21 @@ server.registerTool(
   }
 );
 
-// 3b. App-only tool: list most recent generated images from configured usage ledger
+// 3b. App-only tool: list most recent generated images from configured usage ledger (pure Node.js)
 server.registerTool(
   "app_recent_images",
   {
     title: "Recent Generated Images",
-    description: "App-only: list most recent AI-generated images from the configured usage ledger.",
+    description:
+      "App-only: read-only lookup of the most recent existing AI-generated images recorded in the optional local JSON usage ledger.",
     inputSchema: {
       limit: z.number().optional(),
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
     _meta: {
       ui: {
@@ -386,7 +715,7 @@ server.registerTool(
     },
   },
   async ({ limit }) => {
-    const res = await runHelper({ action: "recent", limit: limit || 16 });
+    const res = listRecentImagesNative(limit || 16);
     return {
       content: [{ type: "text", text: `Found ${res.images?.length || 0} recent images` }],
       structuredContent: res,
@@ -400,9 +729,16 @@ server.registerTool(
   "app_pick_file",
   {
     title: "Pick Image File Dialog",
-    description: "App-only: open native Windows OpenFileDialog to pick a local or network image.",
+    description:
+      "App-only: execute the bundled local Python tkinter helper to open the native OS file-picker dialog and return the selected image path.",
     inputSchema: {
       initialDir: z.string().optional(),
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
     },
     _meta: {
       ui: {
@@ -425,8 +761,14 @@ server.registerTool(
   "app_get_lexicon",
   {
     title: "Get Custom Prompt Lexicon",
-    description: "App-only: load optional user-configured prompt lexicon entries from local config.",
+    description: "App-only: read-only lookup of optional user-configured prompt lexicon entries from local config.json.",
     inputSchema: {},
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     _meta: {
       ui: {
         visibility: ["app"],
@@ -447,8 +789,15 @@ server.registerTool(
   "app_get_engine_status",
   {
     title: "Detect Image Engine Mode",
-    description: "App-only: detect whether Gemini/Banana 3 API or custom engine is configured to pick banana3 vs standard mode.",
+    description:
+      "App-only: read-only detection of local environment flags and config.json to recommend banana3 vs standard prompt engine mode (never exposes secret values).",
     inputSchema: {},
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     _meta: {
       ui: {
         visibility: ["app"],
@@ -464,14 +813,21 @@ server.registerTool(
   }
 );
 
-// 3e. App-only tool: silent GitHub release update check & one-click updater
+// 3e. App-only tool: GitHub release update check (pure Node.js) & one-click updater
 server.registerTool(
   "app_check_update",
   {
     title: "Check Plugin Update",
-    description: "App-only: silently check GitHub Releases for a newer plugin version (24h cached).",
+    description:
+      "App-only: query GitHub Releases over HTTPS for a newer plugin version and cache the check result locally for 24 hours.",
     inputSchema: {
       force: z.boolean().optional(),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
     },
     _meta: {
       ui: {
@@ -480,11 +836,7 @@ server.registerTool(
     },
   },
   async ({ force }) => {
-    const res = await runHelper({
-      action: "check_update",
-      currentVersion: getCurrentPluginVersion(),
-      force: Boolean(force),
-    });
+    const res = await checkUpdateNative(getCurrentPluginVersion(), Boolean(force));
     return {
       content: [{ type: "text", text: res.hasUpdate ? `Update available: v${res.latestVersion}` : "Up to date" }],
       structuredContent: res,
@@ -497,10 +849,17 @@ server.registerTool(
   "app_apply_update",
   {
     title: "Apply Plugin Update",
-    description: "App-only: download official GitHub release archive and update plugin bundle without touching user config.",
+    description:
+      "App-only: execute the bundled local Python helper to download the official GitHub release ZIP archive and overwrite the installed plugin bundle files (preserving user config).",
     inputSchema: {
       downloadUrl: z.string(),
       latestVersion: z.string().optional(),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
     },
     _meta: {
       ui: {
@@ -529,7 +888,7 @@ server.registerTool(
   {
     title: "Export Annotations",
     description:
-      "App-only: render numbered guide image & native B&W mask PNG, save exact coordinates JSON, and return structured prompt.",
+      "App-only: execute the bundled local Python Pillow helper to render and write the numbered guide PNG, 1:1 B&W mask PNG, and coordinates JSON into an _annotations subfolder, and return a structured prompt.",
     inputSchema: {
       imagePath: z.string(),
       baseImagePath: z.string().optional(),
@@ -594,6 +953,12 @@ server.registerTool(
           instruction: z.string().optional(),
         })
       ),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
     },
     _meta: {
       ui: {

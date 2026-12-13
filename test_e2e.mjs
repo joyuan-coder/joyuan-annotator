@@ -13,6 +13,7 @@ assert.ok(fs.existsSync(serverPath), `Built server not found at ${serverPath}. R
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "joyuan-annotator-e2e-"));
 const testImg = path.join(tmpDir, "sample_room.png");
 const refImg = path.join(tmpDir, "ref_material.png");
+const mockLedger = path.join(tmpDir, "mock_ledger.json");
 
 // Generate synthetic 800x600 base and 400x400 reference images via Python + Pillow
 const pyCmd = process.platform === "win32" ? "python" : "python3";
@@ -28,9 +29,35 @@ const gen = spawnSync(
 );
 assert.equal(gen.status, 0, `Failed to create synthetic test image: ${gen.stderr || gen.stdout}`);
 
+fs.writeFileSync(
+  mockLedger,
+  JSON.stringify(
+    {
+      months: {
+        "2026-12": {
+          entries: [
+            {
+              output: testImg,
+              size_tier: "2K",
+              timestamp: "2026-12-13T10:00:00",
+            },
+          ],
+        },
+      },
+    },
+    null,
+    2
+  ),
+  "utf8"
+);
+
 const proc = spawn(process.execPath, [serverPath], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, JOYUAN_ANNOTATOR_NO_UPDATE_CHECK: "1" },
+  env: {
+    ...process.env,
+    JOYUAN_ANNOTATOR_NO_UPDATE_CHECK: "1",
+    JOYUAN_ANNOTATOR_LEDGER_PATHS: mockLedger,
+  },
 });
 proc.stderr.on("data", (d) => process.stderr.write("[SERVER STDERR] " + d.toString()));
 
@@ -77,14 +104,34 @@ try {
   proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 
   const tools = await rpc("tools/list");
-  const toolNames = tools.result?.tools?.map((t) => t.name) || [];
-  assert.ok(toolNames.includes("open_annotator"), "missing open_annotator tool");
-  assert.ok(toolNames.includes("app_get_lexicon"), "missing app_get_lexicon tool");
-  assert.ok(toolNames.includes("app_get_engine_status"), "missing app_get_engine_status tool");
-  assert.ok(toolNames.includes("app_check_update"), "missing app_check_update tool");
-  assert.ok(toolNames.includes("app_apply_update"), "missing app_apply_update tool");
-  assert.ok(toolNames.includes("app_export_annotations"), "missing app_export_annotations tool");
-  console.log("2. TOOLS:", toolNames);
+  const toolList = tools.result?.tools || [];
+  const toolNames = toolList.map((t) => t.name);
+  const expectedTools = [
+    "open_annotator",
+    "app_load_image",
+    "app_browse_images",
+    "app_recent_images",
+    "app_pick_file",
+    "app_get_lexicon",
+    "app_get_engine_status",
+    "app_check_update",
+    "app_apply_update",
+    "app_export_annotations",
+  ];
+  for (const name of expectedTools) {
+    assert.ok(toolNames.includes(name), `missing ${name} tool`);
+  }
+  for (const t of toolList) {
+    assert.ok(t.annotations && typeof t.annotations === "object", `${t.name} missing annotations`);
+    for (const hintKey of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      assert.equal(typeof t.annotations[hintKey], "boolean", `${t.name} missing boolean annotations.${hintKey}`);
+    }
+  }
+  const pickTool = toolList.find((t) => t.name === "app_pick_file");
+  assert.ok(pickTool?.description?.includes("Python"), "app_pick_file description should declare Python helper");
+  assert.equal(pickTool?.annotations?.readOnlyHint, true);
+  assert.equal(pickTool?.annotations?.idempotentHint, false);
+  console.log("2. TOOLS (10/10 annotated):", toolNames);
 
   const resRead = await rpc("resources/read", { uri: "ui://joyuan-annotator/app.html" });
   const c0 = resRead.result?.contents?.[0];
@@ -162,6 +209,14 @@ try {
   assert.equal(bd?.ok, true, `app_browse_images failed: ${JSON.stringify(bd)}`);
   assert.ok((bd.images?.length || 0) >= 1, "expected at least 1 image in temp dir");
   console.log("6. BROWSE:", { ok: bd.ok, count: bd.images.length });
+
+  const recentRes = await rpc("tools/call", { name: "app_recent_images", arguments: { limit: 8 } });
+  const rd = recentRes.result?.structuredContent;
+  assert.equal(rd?.ok, true, `app_recent_images failed: ${JSON.stringify(rd)}`);
+  assert.equal(rd.images?.length, 1, "expected 1 recent image from mock ledger");
+  assert.equal(rd.images[0].path, testImg);
+  assert.equal(rd.images[0].sizeTier, "2K");
+  console.log("6b. RECENT_IMAGES:", { ok: rd.ok, count: rd.images.length, tier: rd.images[0].sizeTier });
 
   const expRes = await rpc("tools/call", {
     name: "app_export_annotations",
