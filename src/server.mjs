@@ -882,6 +882,48 @@ server.registerTool(
   }
 );
 
+function syncAnnotatorToCockpitState(params, res) {
+  try {
+    const startDir = params.imagePath ? path.dirname(path.resolve(params.imagePath)) : "";
+    if (!startDir) return;
+    let cur = startDir;
+    let memDir = "";
+    for (let i = 0; i < 5; i++) {
+      const candidate = path.join(cur, ".agy-memory");
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        memDir = candidate;
+        break;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    if (!memDir) return;
+    const stateFile = path.join(memDir, "cockpit_state.json");
+    let stateObj = { schemaVersion: "1.0", modules: {} };
+    if (fs.existsSync(stateFile)) {
+      try {
+        stateObj = JSON.parse(fs.readFileSync(stateFile, "utf8")) || stateObj;
+      } catch {
+        // keep default
+      }
+    }
+    if (!stateObj.modules || typeof stateObj.modules !== "object") stateObj.modules = {};
+    stateObj.updatedAt = new Date().toISOString();
+    stateObj.modules.annotator = {
+      updatedAt: stateObj.updatedAt,
+      taskMode: params.taskMode || "edit",
+      imagePath: params.imagePath,
+      annotatedImagePath: res.annotatedImagePath || "",
+      annotationJsonPath: res.annotationJsonPath || "",
+      boxCount: res.boxCount ?? (params.boxes?.length || 0),
+    };
+    fs.writeFileSync(stateFile, JSON.stringify(stateObj, null, 2), "utf8");
+  } catch {
+    // non-fatal cockpit state sync
+  }
+}
+
 // 4. App-only tool: render high-DPI annotated image + B&W mask & build conversation edit prompt
 server.registerTool(
   "app_export_annotations",
@@ -920,7 +962,7 @@ server.registerTool(
           y1: z.number(),
           x2: z.number(),
           y2: z.number(),
-          shape: z.enum(["rect", "polygon", "brush", "wand"]).optional(),
+          shape: z.enum(["rect", "polygon", "brush", "wand", "pin"]).optional(),
           points: z.array(z.array(z.number()).length(2)).optional(),
           strokes: z
             .array(
@@ -939,6 +981,15 @@ server.registerTool(
               contiguous: z.boolean().optional(),
             })
             .optional(),
+          pinLeader: z
+            .object({
+              fromX: z.number(),
+              fromY: z.number(),
+              toX: z.number(),
+              toY: z.number(),
+            })
+            .nullable()
+            .optional(),
           arrow: z
             .object({
               fromX: z.number(),
@@ -949,6 +1000,7 @@ server.registerTool(
             .nullable()
             .optional(),
           hexColor: z.string().optional(),
+          refImagePath: z.string().optional(),
           tag: z.string().optional(),
           instruction: z.string().optional(),
         })
@@ -968,6 +1020,9 @@ server.registerTool(
   },
   async (params) => {
     const res = await runHelper({ action: "export", ...params });
+    if (res.ok) {
+      syncAnnotatorToCockpitState(params, res);
+    }
     return {
       content: [{ type: "text", text: res.ok ? `Exported ${res.annotatedImagePath}` : res.error || "Export failed" }],
       structuredContent: res,

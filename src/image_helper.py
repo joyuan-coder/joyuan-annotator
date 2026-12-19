@@ -662,7 +662,18 @@ def cmd_export(req: dict) -> dict:
         anchor_rx, anchor_ry = rx1, ry1
         orig_poly_str = ""
 
-        if shape == "polygon" and len(norm_points) >= 3:
+        if shape == "pin":
+            tx = int(round(((nx1 + nx2) / 2.0) * rw))
+            ty = int(round(((ny1 + ny2) / 2.0) * rh))
+            pl = b.get("pinLeader") if isinstance(b.get("pinLeader"), dict) else None
+            lx = int(round(float(pl.get("fromX", (nx1 + nx2) / 2.0 + 0.06)) * rw)) if pl else min(rw - 24, tx + 42)
+            ly = int(round(float(pl.get("fromY", (ny1 + ny2) / 2.0 - 0.06)) * rh)) if pl else max(24, ty - 42)
+            draw_ov.line([(lx, ly), (tx, ty)], fill=(rgb[0], rgb[1], rgb[2], 250), width=max(3, stroke_w))
+            r_dot = max(7, stroke_w * 2)
+            draw_ov.ellipse([tx - r_dot, ty - r_dot, tx + r_dot, ty + r_dot], fill=(rgb[0], rgb[1], rgb[2], 255), outline=(255, 255, 255, 255), width=2)
+            draw_mask.ellipse([ox1, oy1, ox2, oy2], fill=255)
+            anchor_rx, anchor_ry = lx, ly
+        elif shape == "polygon" and len(norm_points) >= 3:
             has_irregular_mask = True
             r_pts = [(p[0] * rw, p[1] * rh) for p in norm_points]
             o_pts = [(p[0] * orig_w, p[1] * orig_h) for p in norm_points]
@@ -757,6 +768,7 @@ def cmd_export(req: dict) -> dict:
                 "tag": (b.get("tag") or "").strip(),
                 "instruction": (b.get("instruction") or "").strip(),
                 "hex_color": hex_color,
+                "ref_image_path": (b.get("refImagePath") or "").strip(),
                 "arrow": exported_arrow,
                 "wand_meta": wand_meta if shape == "wand" else None,
                 "norm": [round(nx1, 4), round(ny1, 4), round(nx2, 4), round(ny2, 4)],
@@ -958,6 +970,10 @@ def cmd_export(req: dict) -> dict:
                 if eb["arrow"]:
                     tx, ty = eb["arrow"]["orig_to"]
                     extras.append(f"【涂鸦箭头移动：将该区域物体沿图中箭头移至原图坐标 `({tx},{ty})` 附近，原位置用连续背景自然补全，并彻底擦除指引箭头】")
+                if eb.get("ref_image_path"):
+                    extras.append(f"【本编号专属参考图：`{eb['ref_image_path']}`，仅作用于本编号所指材质面/软装单品，请严格按此参考图替换】")
+                if eb.get("shape") == "pin":
+                    extras.append("【引线点选模式：请先自动识别箭头靶心所指的具体部位与原材质/软装，再对该整片连续材质面或整件软装单品做精准替换，成图彻底移除引线与圆标】")
                 extra_txt = " ".join(extras)
                 if engine_mode == "standard":
                     opx = eb["orig_px"]

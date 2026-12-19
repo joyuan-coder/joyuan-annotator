@@ -147,15 +147,29 @@ const boxList = $("boxList");
 const boxCountEl = $("boxCount");
 
 const btnBoxTool = $("btnBoxTool");
+const btnPinTool = $("btnPinTool");
 const btnPolyTool = $("btnPolyTool");
 const btnBrushTool = $("btnBrushTool");
+const btnLightTool = $("btnLightTool");
 const btnWandTool = $("btnWandTool");
 const btnArrowTool = $("btnArrowTool");
 const btnPanTool = $("btnPanTool");
 
 const subToolbar = $("subToolbar");
 const subPoly = $("subPoly");
+const subPin = $("subPin");
+const pinKindSelect = $("pinKindSelect");
 const subBrush = $("subBrush");
+const subLight = $("subLight");
+const lightTempSelect = $("lightTempSelect");
+const lightDirSelect = $("lightDirSelect");
+const lightPowerSelect = $("lightPowerSelect");
+const lightWidthRange = $("lightWidthRange");
+const btnMatQuick = $("btnMatQuick");
+const matQuickPanel = $("matQuickPanel");
+const matToneSelect = $("matToneSelect");
+const matFinishSelect = $("matFinishSelect");
+const matChipGrid = $("matChipGrid");
 const subWand = $("subWand");
 const subArrow = $("subArrow");
 const subEyedropper = $("subEyedropper");
@@ -638,8 +652,10 @@ function setTaskMode(mode) {
 function updateSubToolbar() {
   if (!subToolbar) return;
   const groups = {
+    pin: subPin,
     polygon: subPoly,
     brush: subBrush,
+    light: subLight,
     wand: subWand,
     arrow: subArrow,
     eyedropper: subEyedropper,
@@ -677,8 +693,13 @@ function setTool(tool) {
   }
   state.tool = tool;
   btnBoxTool.classList.toggle("active", tool === "box");
+  btnPinTool?.classList.toggle("active", tool === "pin");
   btnPolyTool?.classList.toggle("active", tool === "polygon");
   btnBrushTool?.classList.toggle("active", tool === "brush");
+  btnLightTool?.classList.toggle("light-active", tool === "light");
+  if (tool === "light" && lightWidthRange) {
+    state.brushSizePx = Number(lightWidthRange.value) || 16;
+  }
   btnWandTool?.classList.toggle("active", tool === "wand");
   btnArrowTool?.classList.toggle("active", tool === "arrow");
   btnPanTool.classList.toggle("active", tool === "pan");
@@ -1002,7 +1023,26 @@ function draw() {
     let badgeAnchor = { x: p1.x, y: p1.y };
 
     ctx.save();
-    if (shape === "polygon" && b.points?.length >= 3) {
+    if (shape === "pin") {
+      const tx = state.offsetX + ((b.x1 + b.x2) / 2) * drawW;
+      const ty = state.offsetY + ((b.y1 + b.y2) / 2) * drawH;
+      const lx = b.pinLeader ? state.offsetX + b.pinLeader.fromX * drawW : tx + 34;
+      const ly = b.pinLeader ? state.offsetY + b.pinLeader.fromY * drawH : ty - 34;
+      badgeAnchor = { x: lx, y: ly };
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(tx, ty);
+      ctx.strokeStyle = col.hex;
+      ctx.lineWidth = isSel ? 2.6 : 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(tx, ty, isSel ? 6 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = col.hex;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    } else if (shape === "polygon" && b.points?.length >= 3) {
       const cPts = b.points.map((pt) => normToCanvas(pt[0], pt[1]));
       badgeAnchor = cPts[0];
       ctx.beginPath();
@@ -1232,7 +1272,7 @@ function renderBoxList(focusUid = null) {
     header.innerHTML = `
       <span class="box-num" style="background:${col.hex}">${idx + 1}</span>
       <span class="box-title">区域 ${idx + 1}</span>
-      <span class="box-shape-badge">${SHAPE_LABELS[shape] || "框选"}</span>
+      <span class="box-shape-badge">${shape === "pin" ? "引线点选" : SHAPE_LABELS[shape] || "框选"}</span>
       <span class="box-meta">${metaText}</span>
       <button type="button" class="icon-btn danger" title="删除此区域" data-del="${b.uid}">×</button>
     `;
@@ -1318,6 +1358,44 @@ function renderBoxList(focusUid = null) {
       hexWrap.appendChild(clrHex);
     }
     toolsRow.appendChild(hexWrap);
+
+    const refBtn = document.createElement("button");
+    refBtn.type = "button";
+    refBtn.className = "mini-btn";
+    const refBase = b.refImagePath ? b.refImagePath.replace(/^.*[\\/]/, "") : "";
+    refBtn.textContent = refBase ? `📎 ${refBase.slice(0, 10)}${refBase.length > 10 ? "…" : ""}` : "📎 挂专属图";
+    refBtn.title = refBase
+      ? `已为编号 ${idx + 1} 绑定专属参考图：${b.refImagePath}（点击更换）`
+      : `为编号 ${idx + 1} 单独上传材质贴图或软装单品图`;
+    refBtn.addEventListener("click", async () => {
+      try {
+        const picked = await app.callServerTool({
+          name: "app_pick_image_file",
+          arguments: { initialDir: state.projectDir || "" },
+        });
+        const p = picked?.structuredContent?.path;
+        if (p) {
+          b.refImagePath = p;
+          renderBoxList(b.uid);
+          showToast(`已为编号 ${idx + 1} 绑定专属参考图`, "success", 2000);
+        }
+      } catch (err) {
+        showToast(`选图失败: ${err.message || err}`, "error", 2500);
+      }
+    });
+    toolsRow.appendChild(refBtn);
+    if (b.refImagePath) {
+      const clrRef = document.createElement("button");
+      clrRef.type = "button";
+      clrRef.className = "mini-btn";
+      clrRef.textContent = "×";
+      clrRef.title = "移除此编号的专属参考图";
+      clrRef.addEventListener("click", () => {
+        b.refImagePath = "";
+        renderBoxList(b.uid);
+      });
+      toolsRow.appendChild(clrRef);
+    }
 
     if (b.arrow) {
       const arrowBadge = document.createElement("span");
@@ -1843,39 +1921,67 @@ async function exportAndDispatch(copyOnly = false) {
         ? thinkingSelect.value
         : "auto";
 
-    const res = await app.callServerTool({
-      name: "app_export_annotations",
-      arguments: {
-        imagePath: state.imagePath,
-        baseImagePath: state.baseImagePath || undefined,
-        idMapPath: state.idMapPath || undefined,
-        engineMode: state.engineMode,
-        taskMode: state.taskMode,
-        splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
-        refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
-        globalNote,
-        aspectRatio: aspectSt.allowChange ? aspectSt.selected : "auto",
-        sizeTier: sizeTierSelect.value,
-        thinkingLevel: state.engineMode === "banana3" ? effectiveThinking : "auto",
-        stylePreset: effectiveStyle,
-        restoreComposite: state.taskMode === "edit" && !aspectSt.isChanged ? restoreCheck.checked : false,
-        boxes: state.boxes.map((b) => ({
+    const buildPayload = (legacyCompat = false) => ({
+      imagePath: state.imagePath,
+      baseImagePath: state.baseImagePath || undefined,
+      idMapPath: state.idMapPath || undefined,
+      engineMode: state.engineMode,
+      taskMode: state.taskMode,
+      splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
+      refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
+      globalNote,
+      aspectRatio: aspectSt.allowChange ? aspectSt.selected : "auto",
+      sizeTier: sizeTierSelect.value,
+      thinkingLevel: state.engineMode === "banana3" ? effectiveThinking : "auto",
+      stylePreset: effectiveStyle,
+      restoreComposite: state.taskMode === "edit" && !aspectSt.isChanged ? restoreCheck.checked : false,
+      boxes: state.boxes.map((b) => {
+        const isPin = b.shape === "pin";
+        let inst = b.instruction || "";
+        if (legacyCompat && b.refImagePath) {
+          inst = `${inst}${inst ? "；" : ""}【专属参考图：${b.refImagePath}】`;
+        }
+        if (legacyCompat && isPin) {
+          inst = `【引线点选整片材质/软装】${inst}`;
+        }
+        return {
           x1: b.x1,
           y1: b.y1,
           x2: b.x2,
           y2: b.y2,
-          shape: b.shape || "rect",
+          shape: legacyCompat && isPin ? "rect" : b.shape || "rect",
           points: b.shape === "polygon" ? b.points : undefined,
           strokes: b.shape === "brush" ? b.strokes : undefined,
           maskDataUrl: b.shape === "wand" ? b.maskDataUrl : undefined,
           wandMeta: b.shape === "wand" ? b.wandMeta : undefined,
+          pinLeader: !legacyCompat && isPin ? b.pinLeader : undefined,
           arrow: b.arrow || undefined,
           hexColor: b.hexColor || undefined,
+          refImagePath: !legacyCompat ? b.refImagePath || undefined : undefined,
           tag: b.tag || "",
-          instruction: b.instruction || "",
-        })),
-      },
+          instruction: inst,
+        };
+      }),
     });
+
+    let res;
+    try {
+      res = await app.callServerTool({
+        name: "app_export_annotations",
+        arguments: buildPayload(false),
+      });
+      if (res?.isError && !res?.structuredContent?.ok) {
+        res = await app.callServerTool({
+          name: "app_export_annotations",
+          arguments: buildPayload(true),
+        });
+      }
+    } catch {
+      res = await app.callServerTool({
+        name: "app_export_annotations",
+        arguments: buildPayload(true),
+      });
+    }
     const data = res.structuredContent || {};
     if (!data.ok) {
       showToast(data.error || "导出标注失败", "error", 4500);
@@ -2097,7 +2203,43 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
 
-  if (state.tool === "brush") {
+  if (state.tool === "pin") {
+    const pad = 0.015;
+    const x1 = clamp01(nx - pad);
+    const y1 = clamp01(ny - pad);
+    const x2 = clamp01(nx + pad);
+    const y2 = clamp01(ny + pad);
+    const leaderX = clamp01(nx + (nx > 0.78 ? -0.07 : 0.07));
+    const leaderY = clamp01(ny + (ny < 0.2 ? 0.07 : -0.07));
+    const kind = pinKindSelect?.value || "material";
+    const uid = state.nextUid++;
+    state.boxes.push({
+      uid,
+      shape: "pin",
+      x1,
+      y1,
+      x2,
+      y2,
+      hexColor: "",
+      refImagePath: "",
+      pinLeader: { fromX: leaderX, fromY: leaderY, toX: nx, toY: ny },
+      arrow: null,
+      tag: kind === "furniture" ? "软装单品（自动识别）" : "材质面（自动识别）",
+      instruction:
+        kind === "furniture"
+          ? "识别箭头所指的独立软装单品，按本编号绑定的参考图或文字描述精准替换，保持原空间透视与光影"
+          : "识别箭头所指的整片连续材质面及所在位置，按本编号绑定的材质贴图或文字描述整片精准替换，保持透视与收口不变",
+    });
+    state.selectedUid = uid;
+    renderBoxList(uid);
+    renderLexiconHeader();
+    maybeAutoRecommendThinking();
+    draw();
+    showToast(`已落点引线编号 ${state.boxes.length}，可在右侧挂专属贴图或选主材`, "success", 2200);
+    return;
+  }
+
+  if (state.tool === "brush" || state.tool === "light") {
     state.dragMode = "brush";
     state.draftStroke = { points: [[nx, ny]], radius: getNormalizedBrushRadius() };
     draw();
@@ -2270,20 +2412,35 @@ canvas.addEventListener("pointerup", (e) => {
     } else {
       const bbox = computeRegionBbox({ shape: "brush", strokes: [stroke] });
       const uid = state.nextUid++;
+      const isLightStrip = state.tool === "light";
+      let autoTag = "";
+      let autoHex = "";
+      let autoInst = "";
+      if (isLightStrip) {
+        const [kelvin, hex, label] = (lightTempSelect?.value || "3000K|#ffe1a8|3000K 暖白").split("|");
+        const dir = lightDirSelect?.value || "双侧漫射";
+        const power = lightPowerSelect?.value || "适中洗墙光";
+        autoTag = `光带 ${kelvin}`;
+        autoHex = hex || "#ffe1a8";
+        autoInst = `沿绘制路径新增 ${label} 暗藏线性 LED 灯带（${dir}，${power}，物理光影自然衰减，最终成图必须彻底移除绘制的指引线）`;
+      }
       state.boxes.push({
         uid,
         shape: "brush",
         ...bbox,
         strokes: [stroke],
-        hexColor: "",
+        hexColor: autoHex,
         arrow: null,
-        tag: "",
-        instruction: "",
+        tag: autoTag,
+        instruction: autoInst,
       });
       state.selectedUid = uid;
       renderBoxList(uid);
       renderLexiconHeader();
       maybeAutoRecommendThinking();
+      if (isLightStrip) {
+        showToast("已生成手绘光带路径与打光指令", "success", 2000);
+      }
     }
   } else if (state.dragMode === "arrow" && state.draftArrow) {
     const da = state.draftArrow;
@@ -2365,8 +2522,56 @@ window.addEventListener("keyup", (e) => {
 
 // Toolbar & sub-toolbar wiring
 btnBoxTool.addEventListener("click", () => setTool("box"));
+btnPinTool?.addEventListener("click", () => setTool("pin"));
 btnPolyTool?.addEventListener("click", () => setTool("polygon"));
 btnBrushTool?.addEventListener("click", () => setTool("brush"));
+btnLightTool?.addEventListener("click", () => setTool("light"));
+lightWidthRange?.addEventListener("input", () => {
+  state.brushSizePx = Number(lightWidthRange.value) || 16;
+});
+const COMMERCIAL_MATERIALS = [
+  { name: "胡桃木饰面", en: "natural walnut wood veneer with fine vertical grain and shadow-gap joints" },
+  { name: "侘寂微水泥", en: "hand-troweled microcement plaster with subtle mineral texture" },
+  { name: "天然洞石", en: "honed beige travertine stone slabs with crisp mortar joints" },
+  { name: "精细水磨石", en: "architectural fine-aggregate terrazzo flooring" },
+  { name: "拉丝香槟铜", en: "fine brushed champagne bronze stainless steel cladding" },
+  { name: "吸音布艺硬包", en: "woven linen acoustic fabric wall panels with clean bevel seams" },
+  { name: "深灰岩板", en: "large-format dark grey sintered stone slabs" },
+  { name: "艺术肌理漆", en: "artisanal lime-wash textured architectural paint" },
+  { name: "人字拼橡木", en: "natural oak herringbone wood flooring" },
+  { name: "长虹压花玻璃", en: "reeded fluted architectural glass partition" },
+  { name: "拉丝黑钛金属", en: "brushed dark titanium black stainless steel trim" },
+  { name: "暖白烤漆板", en: "warm off-white architectural lacquered wood panels" },
+];
+if (matChipGrid) {
+  matChipGrid.innerHTML = COMMERCIAL_MATERIALS.map(
+    (m, i) => `<button type="button" class="mat-chip" data-mat-idx="${i}" title="${m.en}">${m.name}</button>`
+  ).join("");
+  matChipGrid.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".mat-chip");
+    if (!btn) return;
+    const mat = COMMERCIAL_MATERIALS[Number(btn.dataset.matIdx)];
+    if (!mat) return;
+    const tone = matToneSelect?.value || "原色自然";
+    const finish = matFinishSelect?.value || "超哑光低反射";
+    const snippet = `替换为${tone}${mat.name}（${finish}；${mat.en}），严格保持原建筑透视与收口不变`;
+    const target = state.boxes.find((b) => b.uid === state.selectedUid);
+    if (target) {
+      target.tag = target.tag || mat.name;
+      target.instruction = target.instruction ? `${target.instruction}；${snippet}` : snippet;
+      renderBoxList(target.uid);
+      showToast(`已填入「${mat.name}」到当前标注框`, "success", 1800);
+    } else if (globalNoteInput) {
+      globalNoteInput.value = globalNoteInput.value ? `${globalNoteInput.value}；${snippet}` : snippet;
+      showToast(`未选中标注框，已将「${mat.name}」填入整图补充说明`, "info", 2000);
+    }
+  });
+}
+btnMatQuick?.addEventListener("click", () => {
+  const open = !matQuickPanel?.classList.contains("open");
+  matQuickPanel?.classList.toggle("open", open);
+  btnMatQuick.textContent = open ? "🧱 主材快换 ▴" : "🧱 主材快换 ▾";
+});
 btnWandTool?.addEventListener("click", () => setTool("wand"));
 btnArrowTool?.addEventListener("click", () => setTool("arrow"));
 btnPanTool.addEventListener("click", () => setTool("pan"));
