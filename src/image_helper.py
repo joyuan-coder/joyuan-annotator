@@ -481,6 +481,13 @@ def cmd_export(req: dict) -> dict:
 
     boxes = req.get("boxes") or []
     global_note = (req.get("globalNote") or "").strip()
+    raw_guards = req.get("guardSwitches")
+    guard_switches: list[str] = (
+        [str(x).strip().lower() for x in raw_guards if str(x).strip()]
+        if isinstance(raw_guards, list)
+        else []
+    )
+    recipe_hint = (req.get("recipeHint") or "").strip()
     requested_aspect = (req.get("aspectRatio") or "auto").strip()
     if requested_aspect != "auto" and requested_aspect not in ASPECT_RATIO_MAP:
         requested_aspect = "auto"
@@ -600,7 +607,7 @@ def cmd_export(req: dict) -> dict:
 
     for idx, b in enumerate(boxes, start=1):
         shape = (b.get("shape") or "rect").strip().lower()
-        if shape not in ("rect", "polygon", "brush", "wand"):
+        if shape not in ("rect", "polygon", "brush", "wand", "pin"):
             shape = "rect"
 
         points_raw = b.get("points") or []
@@ -823,6 +830,8 @@ def cmd_export(req: dict) -> dict:
         "thinking_level": thinking_level,
         "style_preset": style_preset,
         "restore_composite": restore_composite,
+        "guard_switches": guard_switches,
+        "recipe_hint": recipe_hint,
         "global_note": global_note,
         "boxes": exported_boxes,
     }
@@ -959,7 +968,13 @@ def cmd_export(req: dict) -> dict:
         lines.append("")
 
         if exported_boxes:
-            shape_cn = {"rect": "矩形框", "polygon": "多边形蒙版", "brush": "画笔蒙版", "wand": "同色魔棒蒙版"}
+            shape_cn = {
+                "rect": "矩形框",
+                "polygon": "多边形蒙版",
+                "brush": "画笔蒙版",
+                "wand": "同色魔棒蒙版",
+                "pin": "引线点选",
+            }
             lines.append("### 分区域修改要求（选区外未标注区域请严格保持原结构、透视、材质与灯光不变）")
             for eb in exported_boxes:
                 tag_prefix = f"[{eb['tag']}] " if eb["tag"] else ""
@@ -1001,6 +1016,41 @@ def cmd_export(req: dict) -> dict:
         if global_note:
             lines.append(f"### 整图补充说明\n{global_note}\n")
 
+        if guard_switches:
+            guard_desc_map = {
+                "lock_geometry": "严格锁死原图相机机位、两点透视、墙柱结构、开口比例与构图，严禁任何几何漂移",
+                "existing_lights_only": "仅点亮原图已有的灯具与灯槽，严禁擅自新增任何额外灯具、吊灯或筒灯",
+                "preserve_coarse_texture": "严格保留原片手批粗肌理艺术漆、石材孔洞与木纹凹凸，绝不磨皮变平",
+                "json_guard": "启用五层 JSON 结构化防跑偏约束（执行生图脚本时建议附加 --json-guard）",
+            }
+            active_descs = [guard_desc_map[g] for g in guard_switches if g in guard_desc_map]
+            if active_descs:
+                lines.append("### 防跑偏硬约束开关（不可违背）")
+                for desc in active_descs:
+                    lines.append(f"- {desc}")
+                if "json_guard" in guard_switches:
+                    guard_json = {
+                        "layer1_project_context": {
+                            "recipe_hint": recipe_hint or "annotator_local_edit",
+                            "target_aspect": aspect_ratio,
+                            "size_tier": size_tier,
+                        },
+                        "layer2_hard_constraints": {
+                            "geometry_fidelity": "LOCKED_STRICT" if "lock_geometry" in guard_switches else "PRESERVE_INTENT",
+                            "existing_lights_only": "existing_lights_only" in guard_switches,
+                            "preserve_coarse_texture": "preserve_coarse_texture" in guard_switches,
+                            "edit_region_count": len(exported_boxes),
+                            "remove_all_guide_overlays": True,
+                        },
+                        "layer5_camera_photography": {
+                            "exclusions": "No CGI plastic gloss, no extra unrequested light fixtures, no remaining colored boxes/badges/arrows."
+                        },
+                    }
+                    lines.append("```json")
+                    lines.append(json.dumps(guard_json, ensure_ascii=False, indent=2))
+                    lines.append("```")
+                lines.append("")
+
         if restore_composite and exported_boxes:
             cmd_hint = f"请使用 {composite_cmd} " if composite_cmd else "请"
             if mask_saved_path:
@@ -1034,6 +1084,8 @@ def cmd_export(req: dict) -> dict:
         "aspectChanged": aspect_changed,
         "thinkingLevel": thinking_level,
         "stylePreset": style_preset,
+        "guardSwitches": guard_switches,
+        "recipeHint": recipe_hint,
         "refCount": len(ref_items),
         "message": "\n".join(lines),
         "meta": meta,

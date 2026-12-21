@@ -156,6 +156,8 @@ try {
   assert.ok(c0?.text?.includes("versionBadge"), "app.html missing v2.1 versionBadge");
   assert.ok(c0?.text?.includes("btnCheckUpdateNow"), "app.html missing v2.1 btnCheckUpdateNow");
   assert.ok(c0?.text?.includes('id="aspectRatio"'), "app.html missing v2.2 aspectRatio select");
+  assert.ok(c0?.text?.includes('id="guardSwitchBar"'), "app.html missing v2.4 guardSwitchBar");
+  assert.ok(c0?.text?.includes("熄灭灯带"), "app.html missing v2.4 light-strip OFF option");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -445,6 +447,45 @@ try {
   assert.ok(edExpBox.message.includes("上下"), "missing vertical outpainting guidance");
   assert.ok(!edExpBox.message.includes("开启原片无损局部回贴"), "restore composite prompt should be omitted when aspectChanged");
   console.log("7h. VERTICAL EXPAND + RESTORE GUARD (4:3 -> 9:16) OK");
+
+  // 7i. Pin shape preservation + Guard switches + JSON guard + Cockpit state v1.1 sync
+  const agyMemDir = path.join(tmpDir, ".agy-memory");
+  fs.mkdirSync(agyMemDir, { recursive: true });
+  const expV24 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      taskMode: "edit",
+      recipeHint: "light_strip_enhance",
+      guardSwitches: ["lock_geometry", "existing_lights_only", "preserve_coarse_texture", "json_guard"],
+      sizeTier: "2K",
+      boxes: [
+        {
+          x1: 0.45,
+          y1: 0.45,
+          x2: 0.55,
+          y2: 0.55,
+          shape: "pin",
+          pinLeader: { fromX: 0.62, fromY: 0.35, toX: 0.5, toY: 0.5 },
+          tag: "熄灭灯带",
+          instruction: "精准关闭吊顶左侧多余灯带",
+        },
+      ],
+    },
+  });
+  const ed24 = expV24.result?.structuredContent;
+  assert.equal(ed24?.ok, true, `v2.4 guard+pin export failed: ${JSON.stringify(ed24)}`);
+  assert.equal(ed24.meta?.boxes?.[0]?.shape, "pin", "expected pin shape preserved (bugfix)");
+  assert.equal(ed24.recipeHint, "light_strip_enhance", "missing recipeHint");
+  assert.ok(ed24.message.includes("仅点亮原图已有的灯具与灯槽"), "missing existing_lights_only constraint");
+  assert.ok(ed24.message.includes("layer2_hard_constraints"), "missing JSON guard payload");
+  const cockpitStatePath = path.join(agyMemDir, "cockpit_state.json");
+  assert.ok(fs.existsSync(cockpitStatePath), "expected cockpit_state.json synced");
+  const cockpitState = JSON.parse(fs.readFileSync(cockpitStatePath, "utf8"));
+  assert.equal(cockpitState.schemaVersion, "1.1", "expected cockpit_state schemaVersion 1.1");
+  assert.equal(cockpitState.modules?.annotator?.recipeHint, "light_strip_enhance");
+  assert.ok(cockpitState.modules?.annotator?.guardSwitches?.includes("json_guard"));
+  console.log("7i. V2.4 PIN FIX + GUARD SWITCHES + JSON GUARD + COCKPIT v1.1 SYNC OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });

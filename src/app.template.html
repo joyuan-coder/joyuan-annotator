@@ -1326,6 +1326,43 @@
       color: #ffffff !important;
       box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
     }
+    .guard-switch-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .guard-chip {
+      appearance: none;
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.28));
+      background: var(--color-background-secondary, rgba(128,128,128,0.08));
+      color: var(--color-text-secondary, inherit);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      line-height: 1.45;
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s, color 0.12s;
+    }
+    .guard-chip:hover {
+      border-color: #10b981;
+    }
+    .guard-chip.active {
+      border-color: #059669;
+      background: rgba(16, 185, 129, 0.16);
+      color: #047857;
+      font-weight: 600;
+    }
+    [data-theme="dark"] .guard-chip.active {
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.22);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .guard-chip.active {
+        color: #34d399;
+        background: rgba(16, 185, 129, 0.22);
+      }
+    }
   </style>
 </head>
 <body>
@@ -1426,6 +1463,8 @@
                 <option value="2700K|#ffc46b|2700K 暖金">2700K 暖金</option>
                 <option value="3000K|#ffe1a8|3000K 暖白" selected>3000K 暖白</option>
                 <option value="4000K|#f8fafc|4000K 中性">4000K 中性</option>
+                <option value="OFF|#64748b|关闭/熄灭灯带">熄灭灯带</option>
+                <option value="KEEP|#fcd34d|仅亮已有灯具">仅亮已有灯</option>
               </select>
               <span class="sub-hint">扩散</span>
               <select id="lightDirSelect" class="select-input" style="padding:2px 5px;font-size:11px">
@@ -1598,6 +1637,12 @@
             <span id="aspectExpandBadge" class="aspect-badge" title="画幅比例已调整，虚线外延区域将由 AI 自动补全"></span>
           </div>
           <div id="refChipRow" class="ref-chip-row"></div>
+          <div id="guardSwitchBar" class="guard-switch-bar" title="一键注入建筑防跑偏硬约束（同时同步至领航舱状态）">
+            <button type="button" class="guard-chip active" data-guard="lock_geometry" title="严格锁死原图相机角度、墙柱结构、开窗比例与构图">🔒 锁结构</button>
+            <button type="button" class="guard-chip" data-guard="existing_lights_only" title="仅点亮原图已有灯具与灯槽，严禁 AI 乱加新灯">💡 仅亮已有灯</button>
+            <button type="button" class="guard-chip" data-guard="preserve_coarse_texture" title="严格保留原片手批艺术漆/石材粗肌理，防止磨皮">🪨 锁粗肌理</button>
+            <button type="button" class="guard-chip" data-guard="json_guard" title="导出时附带五层 JSON 结构化防跑偏约束块（推荐复杂商用改图）">📋 JSON约束</button>
+          </div>
           <label id="restoreCompositeRow" class="check-row" title="AI改完后自动按导出的精确黑白蒙版做局部无损羽化回贴，选区外100%保留原片像素清晰度">
             <input id="restoreComposite" type="checkbox" />
             <span id="restoreCompositeLabel">改完后选区外自动回贴原片像素（保原片清晰度）</span>

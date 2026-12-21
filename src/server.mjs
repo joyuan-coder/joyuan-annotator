@@ -564,6 +564,8 @@ server.registerTool(
       baseImagePath: z.string().optional().describe("可选：对应的原始高清 Enscape/实景底图路径（用于按住对比原图与高清锚定）"),
       projectDir: z.string().optional().describe("可选：项目目录路径，便于在画板内快速切换该项目下其他图片"),
       title: z.string().optional().describe("可选：本次改图任务标题"),
+      recipeHint: z.string().optional().describe("可选（领航舱预留接口）：传入配方 ID 上下文（如 light_strip_enhance / material_swap）"),
+      guardSwitches: z.array(z.string()).optional().describe("可选（领航舱预留接口）：预勾选的防跑偏锁定开关列表"),
     },
     annotations: {
       readOnlyHint: true,
@@ -613,6 +615,8 @@ server.registerTool(
       recentImages,
       customLexicon: getCustomLexicon(),
       engineStatus: detectEngineStatus(),
+      recipeHint: (args.recipeHint || "").trim(),
+      guardSwitches: Array.isArray(args.guardSwitches) ? args.guardSwitches : [],
       title: (args.title || "").trim() || (imagePath ? path.basename(imagePath) : "JOYUAN 局部改图画板"),
     };
 
@@ -900,7 +904,7 @@ function syncAnnotatorToCockpitState(params, res) {
     }
     if (!memDir) return;
     const stateFile = path.join(memDir, "cockpit_state.json");
-    let stateObj = { schemaVersion: "1.0", modules: {} };
+    let stateObj = { schemaVersion: "1.1", modules: {} };
     if (fs.existsSync(stateFile)) {
       try {
         stateObj = JSON.parse(fs.readFileSync(stateFile, "utf8")) || stateObj;
@@ -908,14 +912,20 @@ function syncAnnotatorToCockpitState(params, res) {
         // keep default
       }
     }
+    stateObj.schemaVersion = "1.1";
     if (!stateObj.modules || typeof stateObj.modules !== "object") stateObj.modules = {};
     stateObj.updatedAt = new Date().toISOString();
     stateObj.modules.annotator = {
+      schemaVersion: "1.1",
       updatedAt: stateObj.updatedAt,
       taskMode: params.taskMode || "edit",
+      recipeHint: params.recipeHint || "",
+      guardSwitches: Array.isArray(params.guardSwitches) ? params.guardSwitches : [],
       imagePath: params.imagePath,
       annotatedImagePath: res.annotatedImagePath || "",
+      maskImagePath: res.maskImagePath || "",
       annotationJsonPath: res.annotationJsonPath || "",
+      refImages: Array.isArray(params.refImages) ? params.refImages : [],
       boxCount: res.boxCount ?? (params.boxes?.length || 0),
     };
     fs.writeFileSync(stateFile, JSON.stringify(stateObj, null, 2), "utf8");
@@ -949,6 +959,8 @@ server.registerTool(
         .max(3)
         .optional(),
       globalNote: z.string().optional(),
+      guardSwitches: z.array(z.string()).optional(),
+      recipeHint: z.string().optional(),
       aspectRatio: z
         .enum(["auto", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "21:9", "4:1", "1:4"])
         .optional(),

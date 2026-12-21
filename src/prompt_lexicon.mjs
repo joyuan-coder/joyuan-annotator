@@ -190,6 +190,20 @@ export const BUILTIN_LEXICON = [
     en: "twilight blue-hour ambient sky balanced with warm glowing interior architecture",
     tag: "调灯光",
   },
+  {
+    id: "lit-existing-only",
+    category: "lighting",
+    label: "仅点亮已有灯具(不增灯)",
+    en: "illuminate ONLY existing architectural fixtures and LED coves visible in the original image; strictly DO NOT add any new lamps",
+    tag: "调灯光",
+  },
+  {
+    id: "lit-turn-off-strip",
+    category: "lighting",
+    label: "精准关闭/熄灭多余灯带",
+    en: "cleanly turn OFF the marked LED light strip, restoring natural unlit recessed shadow depth and authentic wall surface texture",
+    tag: "调灯光",
+  },
 
   // 4. 软装 / 陈设 / 绿植
   {
@@ -384,5 +398,33 @@ export const BUILTIN_LEXICON = [
     label: "纯净无人建筑摄影",
     en: "clean uninhabited architectural editorial photography, calm balanced tonal contrast",
     tag: "",
+  },
+  {
+    id: "cam-axon-exploded",
+    category: "camera_detail",
+    label: "3D 轴测剖面爆炸解析",
+    en: "isometric 3D architectural cutaway and exploded axonometric diagram on clean white background with separated ceiling, partitions, and millwork",
+    tag: "改造型",
+  },
+  {
+    id: "cam-material-board",
+    category: "camera_detail",
+    label: "提取主材物料情绪展板",
+    en: "curated architectural material flat-lay board extracting stone, wood veneer, metal, and color palette swatches from the interior view",
+    tag: "换材质",
+  },
+  {
+    id: "cam-concept-triptych",
+    category: "camera_detail",
+    label: "概念灵感三段式竞赛展板",
+    en: "three-section international competition board: hand-drawn concept sketch, buildable hero space render, and 3-panel lighting atmosphere comparison",
+    tag: "改造型",
+  },
+  {
+    id: "cam-9grid-storyboard",
+    category: "camera_detail",
+    label: "同空间 9 宫格多视角分镜",
+    en: "3x3 nine-panel architectural photography storyboard exploring the exact same space across 9 non-repeating viewpoints with unified lighting",
+    tag: "改造型",
   },
 ];

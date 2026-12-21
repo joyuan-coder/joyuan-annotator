@@ -124,6 +124,8 @@ const state = {
   lexTarget: "auto", // "auto" | "box" | "global"
   customLexicon: [],
   refImages: [], // [{ path, name, role: "material" | "font" }]
+  guardSwitches: ["lock_geometry"],
+  recipeHint: "",
   thinkingTouched: false,
   autoHighNotified: false,
   updateInfo: null,
@@ -186,6 +188,7 @@ const btnClearIdMap = $("btnClearIdMap");
 
 const modeBar = $("modeBar");
 const modeExtraPanel = $("modeExtraPanel");
+const guardSwitchBar = $("guardSwitchBar");
 const restoreCompositeRow = $("restoreCompositeRow");
 
 const wandGuideCard = $("wandGuideCard");
@@ -508,6 +511,9 @@ function renderModeUI() {
   }
   if (restoreCompositeRow) {
     restoreCompositeRow.style.display = state.taskMode === "edit" ? "flex" : "none";
+  }
+  if (guardSwitchBar) {
+    guardSwitchBar.style.display = state.taskMode === "edit" ? "flex" : "none";
   }
 
   if (modeExtraPanel) {
@@ -1929,6 +1935,8 @@ async function exportAndDispatch(copyOnly = false) {
       taskMode: state.taskMode,
       splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
       refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
+      guardSwitches: !legacyCompat && state.taskMode === "edit" ? state.guardSwitches : undefined,
+      recipeHint: !legacyCompat && state.recipeHint ? state.recipeHint : undefined,
       globalNote,
       aspectRatio: aspectSt.allowChange ? aspectSt.selected : "auto",
       sizeTier: sizeTierSelect.value,
@@ -2420,9 +2428,19 @@ canvas.addEventListener("pointerup", (e) => {
         const [kelvin, hex, label] = (lightTempSelect?.value || "3000K|#ffe1a8|3000K 暖白").split("|");
         const dir = lightDirSelect?.value || "双侧漫射";
         const power = lightPowerSelect?.value || "适中洗墙光";
-        autoTag = `光带 ${kelvin}`;
-        autoHex = hex || "#ffe1a8";
-        autoInst = `沿绘制路径新增 ${label} 暗藏线性 LED 灯带（${dir}，${power}，物理光影自然衰减，最终成图必须彻底移除绘制的指引线）`;
+        if (kelvin === "OFF") {
+          autoTag = "熄灭灯带";
+          autoHex = hex || "#64748b";
+          autoInst = "精准关闭并熄灭绘制路径处的灯带/灯具，恢复自然无发光的暗槽阴影深度与真实墙顶材质肌理，最终成图必须彻底移除绘制指引线";
+        } else if (kelvin === "KEEP") {
+          autoTag = "仅亮已有灯";
+          autoHex = hex || "#fcd34d";
+          autoInst = `仅点亮绘制路径处原图已有的灯槽/灯具（${power}，物理自然衰减），严禁在未标注处新增任何额外灯具，最终成图彻底移除指引线`;
+        } else {
+          autoTag = `光带 ${kelvin}`;
+          autoHex = hex || "#ffe1a8";
+          autoInst = `沿绘制路径新增 ${label} 暗藏线性 LED 灯带（${dir}，${power}，物理光影自然衰减，最终成图必须彻底移除绘制的指引线）`;
+        }
       }
       state.boxes.push({
         uid,
@@ -2960,10 +2978,34 @@ if (btnCheckUpdateNow) {
   btnCheckUpdateNow.addEventListener("click", () => checkForUpdates(true));
 }
 
+function renderGuardSwitchBar() {
+  if (!guardSwitchBar) return;
+  guardSwitchBar.querySelectorAll(".guard-chip").forEach((btn) => {
+    const key = btn.dataset.guard;
+    btn.classList.toggle("active", state.guardSwitches.includes(key));
+  });
+}
+
+if (guardSwitchBar) {
+  guardSwitchBar.querySelectorAll(".guard-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.guard;
+      if (!key) return;
+      if (state.guardSwitches.includes(key)) {
+        state.guardSwitches = state.guardSwitches.filter((k) => k !== key);
+      } else {
+        state.guardSwitches = [...state.guardSwitches, key];
+      }
+      renderGuardSwitchBar();
+      maybeAutoRecommendThinking();
+    });
+  });
+}
+
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "2.2.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.4.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
@@ -2973,6 +3015,13 @@ function handleToolPayload(structured) {
   if (Array.isArray(structured.customLexicon)) {
     state.customLexicon = structured.customLexicon;
     if (state.lexiconOpen) renderLexicon();
+  }
+  if (typeof structured.recipeHint === "string") {
+    state.recipeHint = structured.recipeHint;
+  }
+  if (Array.isArray(structured.guardSwitches) && structured.guardSwitches.length) {
+    state.guardSwitches = structured.guardSwitches.filter((x) => typeof x === "string");
+    renderGuardSwitchBar();
   }
   if (structured.projectDir) {
     state.projectDir = structured.projectDir;
@@ -3038,6 +3087,7 @@ async function boot() {
   }
   resizeCanvas();
   applyEngineModeUI();
+  renderGuardSwitchBar();
   updateSubToolbar();
   renderBoxList();
   renderLexicon();
