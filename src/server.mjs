@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -453,7 +454,55 @@ function getCustomLexicon() {
   return out;
 }
 
-function detectEngineStatus() {
+function httpGetJsonNoProxy(rawUrl, timeoutMs = 700) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== "http:") {
+        resolve(null);
+        return;
+      }
+      const req = http.get(
+        {
+          hostname: u.hostname,
+          port: u.port || 80,
+          path: u.pathname + u.search,
+          agent: false,
+          timeout: timeoutMs,
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            resolve(null);
+            return;
+          }
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => {
+            body += chunk;
+            if (body.length > 512 * 1024) req.destroy();
+          });
+          res.on("end", () => {
+            try {
+              resolve(JSON.parse(body));
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.on("error", () => resolve(null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function detectEngineStatus() {
   const cfg = loadLocalConfig();
   const hasGeminiApiKey = Boolean(
     (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()
@@ -462,26 +511,69 @@ function detectEngineStatus() {
     process.env.JOYUAN_ANNOTATOR_PROMPT_ENGINE || cfg.promptEngine || ""
   ).trim();
   const hasCustomPromptEngine = Boolean(promptEngineName);
+
+  const comfyServer = String(
+    process.env.JOYUAN_ANNOTATOR_COMFY_SERVER || process.env.JOYUAN_COMFY_SERVER || cfg.comfyServer || ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const comfyEngineCmd = String(
+    process.env.JOYUAN_ANNOTATOR_COMFY_ENGINE_CMD || cfg.comfyEngineCmd || ""
+  ).trim();
+  const comfyEngineLabel = String(
+    process.env.JOYUAN_ANNOTATOR_COMFY_ENGINE_LABEL || cfg.comfyEngineLabel || "ComfyUI Local/LAN GPU"
+  ).trim();
+  const hasComfyRouteC = Boolean(comfyEngineCmd || comfyServer);
+
+  let comfyOnline = false;
+  let comfyGpu = "";
+  let comfyHasTurbo = false;
+  let comfyHasRelight = false;
+  if (comfyServer) {
+    const stats = await httpGetJsonNoProxy(`${comfyServer}/system_stats`, 700);
+    if (stats && typeof stats === "object") {
+      comfyOnline = true;
+      const dev = Array.isArray(stats.devices) ? stats.devices[0] : null;
+      comfyGpu = String(dev?.name || "").trim();
+      const loraInfo = await httpGetJsonNoProxy(`${comfyServer}/object_info/LoraLoaderModelOnly`, 700);
+      const loraList = loraInfo?.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
+      if (Array.isArray(loraList)) {
+        comfyHasTurbo = loraList.some((n) => /turbo/i.test(String(n)));
+        comfyHasRelight = loraList.some((n) => /relight/i.test(String(n)));
+      }
+    }
+  }
+
   const rawCfgMode = String(
     process.env.JOYUAN_ANNOTATOR_ENGINE_MODE || cfg.engineMode || "auto"
   )
     .trim()
     .toLowerCase();
-  const configuredMode = ["auto", "banana3", "standard"].includes(rawCfgMode)
+  const configuredMode = ["auto", "comfy_route_c", "banana3", "standard"].includes(rawCfgMode)
     ? rawCfgMode
     : "auto";
   const recommendedMode =
-    configuredMode === "banana3" || configuredMode === "standard"
+    configuredMode === "comfy_route_c" || configuredMode === "banana3" || configuredMode === "standard"
       ? configuredMode
+      : comfyOnline || Boolean(comfyEngineCmd)
+      ? "comfy_route_c"
       : hasGeminiApiKey || hasCustomPromptEngine
       ? "banana3"
       : "standard";
 
   let reason = "";
-  if (configuredMode === "banana3") {
+  if (configuredMode === "comfy_route_c") {
+    reason = comfyOnline
+      ? `已按本地配置默认启用路线 C 免费局改（GPU 在线${comfyGpu ? "：" + comfyGpu : ""}）`
+      : "已按本地配置默认启用路线 C 免费局改（若节点离线将自动提示回退路线 A）";
+  } else if (configuredMode === "banana3") {
     reason = "已按本地配置固定为 Nano Banana 3 完整模式";
   } else if (configuredMode === "standard") {
     reason = "已按本地配置固定为通用生图兼容模式";
+  } else if (comfyOnline) {
+    reason = `已检测到 ComfyUI GPU 节点在线（${comfyGpu || comfyServer}），默认优先路线 C 免费局改`;
+  } else if (comfyEngineCmd) {
+    reason = "已检测到本地配置的路线 C ComfyUI 命令，局改默认优先走路线 C（离线自动回退）";
   } else if (hasCustomPromptEngine) {
     reason = "已检测到本地配置了自定义生图引擎，自动启用 Nano Banana 3 全功能模式";
   } else if (hasGeminiApiKey) {
@@ -503,6 +595,13 @@ function detectEngineStatus() {
     hasCustomPromptEngine,
     promptEngineName,
     engineModelLabel,
+    hasComfyRouteC,
+    comfyOnline,
+    comfyGpu,
+    comfyEngineLabel,
+    comfyEngineCmd,
+    comfyHasTurbo,
+    comfyHasRelight,
     reason,
   };
 }
@@ -614,7 +713,7 @@ server.registerTool(
       projectDir,
       recentImages,
       customLexicon: getCustomLexicon(),
-      engineStatus: detectEngineStatus(),
+      engineStatus: await detectEngineStatus(),
       recipeHint: (args.recipeHint || "").trim(),
       guardSwitches: Array.isArray(args.guardSwitches) ? args.guardSwitches : [],
       title: (args.title || "").trim() || (imagePath ? path.basename(imagePath) : "JOYUAN 局部改图画板"),
@@ -809,7 +908,7 @@ server.registerTool(
     },
   },
   async () => {
-    const status = detectEngineStatus();
+    const status = await detectEngineStatus();
     return {
       content: [{ type: "text", text: `Engine mode: ${status.recommendedMode}` }],
       structuredContent: status,
@@ -918,6 +1017,7 @@ function syncAnnotatorToCockpitState(params, res) {
     stateObj.modules.annotator = {
       schemaVersion: "1.1",
       updatedAt: stateObj.updatedAt,
+      engineMode: params.engineMode || "",
       taskMode: params.taskMode || "edit",
       recipeHint: params.recipeHint || "",
       guardSwitches: Array.isArray(params.guardSwitches) ? params.guardSwitches : [],
@@ -945,7 +1045,10 @@ server.registerTool(
       imagePath: z.string(),
       baseImagePath: z.string().optional(),
       idMapPath: z.string().optional(),
-      engineMode: z.enum(["banana3", "standard"]).optional(),
+      engineMode: z.enum(["banana3", "comfy_route_c", "standard"]).optional(),
+      comfyEditType: z.enum(["auto", "object", "material", "lighting"]).optional(),
+      comfyFast: z.boolean().optional(),
+      comfyRelight: z.boolean().optional(),
       taskMode: z.enum(["edit", "cutout", "split", "segment"]).optional(),
       splitLayers: z.array(z.string()).optional(),
       refImagePaths: z.array(z.string()).max(3).optional(),

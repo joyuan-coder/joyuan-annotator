@@ -466,8 +466,14 @@ def cmd_export(req: dict) -> dict:
         id_map_path = None
 
     engine_mode = (req.get("engineMode") or "banana3").strip().lower()
-    if engine_mode not in ("banana3", "standard"):
+    if engine_mode not in ("banana3", "comfy_route_c", "standard"):
         engine_mode = "banana3"
+
+    comfy_edit_type = (req.get("comfyEditType") or "auto").strip().lower()
+    if comfy_edit_type not in ("auto", "object", "material", "lighting"):
+        comfy_edit_type = "auto"
+    comfy_fast = bool(req.get("comfyFast", True))
+    comfy_relight = bool(req.get("comfyRelight", False))
 
     task_mode = (req.get("taskMode") or "edit").strip().lower()
     if task_mode not in ("edit", "cutout", "split", "segment"):
@@ -811,6 +817,9 @@ def cmd_export(req: dict) -> dict:
     meta = {
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "engine_mode": engine_mode,
+        "comfy_edit_type": comfy_edit_type,
+        "comfy_fast": comfy_fast,
+        "comfy_relight": comfy_relight,
         "task_mode": task_mode,
         "split_layers": split_layers,
         "source_image": str(img_path.resolve()),
@@ -844,6 +853,28 @@ def cmd_export(req: dict) -> dict:
 
     lines: list[str] = []
     next_img_idx = 2
+
+    effective_edit_type = comfy_edit_type
+    effective_relight = comfy_relight
+    if engine_mode == "comfy_route_c" and task_mode == "edit" and not aspect_changed:
+        if effective_edit_type == "auto":
+            light_keywords = ("光带", "灯带", "打光", "调光", "色温", "熄灭灯带", "仅亮已有灯", "暖光", "冷光", "lighting", "relight")
+            joined_box_text = " ".join(
+                f"{eb.get('tag', '')} {eb.get('instruction', '')}" for eb in exported_boxes
+            )
+            all_text = f"{recipe_hint} {global_note} {joined_box_text}".lower()
+            if comfy_relight or any(kw in all_text for kw in light_keywords):
+                effective_edit_type = "lighting"
+            elif (
+                any("材质" in (eb.get("tag") or "") for eb in exported_boxes)
+                or any(item.get("role") == "material" for item in ref_items)
+                or any(eb.get("ref_image_path") or eb.get("hex_color") for eb in exported_boxes)
+            ):
+                effective_edit_type = "material"
+            else:
+                effective_edit_type = "object"
+        if effective_edit_type == "lighting":
+            effective_relight = True
 
     if task_mode == "segment":
         lines.append(
@@ -926,6 +957,13 @@ def cmd_export(req: dict) -> dict:
                 lines.append(
                     f"请{engine_prefix}对这张图执行**画幅比例调整与 AI 智能扩图（Outpainting）**（从原图 `{orig_aspect}` 扩展为目标画幅：**`{aspect_ratio}`**，参数：`--aspect {aspect_ratio}`，目标规格：**`{size_tier}`**，思考深度：`--thinking {thinking_level}`，质感预设：`--style {style_preset}`）："
                 )
+        elif engine_mode == "comfy_route_c" and not aspect_changed:
+            comfy_cmd = (os.environ.get("JOYUAN_ANNOTATOR_COMFY_ENGINE_CMD") or cfg.get("comfyEngineCmd") or "").strip()
+            comfy_label = (os.environ.get("JOYUAN_ANNOTATOR_COMFY_ENGINE_LABEL") or cfg.get("comfyEngineLabel") or "路线 C · 本地/局域网 ComfyUI").strip()
+            edit_type_cn = {"material": "局部换材质", "lighting": "局部/氛围调光", "object": "局部改图/增删"}.get(effective_edit_type, effective_edit_type)
+            lines.append(
+                f"请优先通过 **{comfy_label}** 执行本次免费局改任务（模式：**`{edit_type_cn}`**，0 费用、蒙版外 0px 零漂移、严禁擅自增项）："
+            )
         elif engine_mode == "standard":
             aspect_std_note = f"（由原图 `{orig_aspect}` 智能扩图至 `{aspect_ratio}`）" if aspect_changed else ""
             lines.append(
@@ -1051,7 +1089,28 @@ def cmd_export(req: dict) -> dict:
                     lines.append("```")
                 lines.append("")
 
-        if restore_composite and exported_boxes:
+        if engine_mode == "comfy_route_c" and not aspect_changed:
+            comfy_cmd = (os.environ.get("JOYUAN_ANNOTATOR_COMFY_ENGINE_CMD") or cfg.get("comfyEngineCmd") or "").strip()
+            cmd_parts = [comfy_cmd or "python joyuan_comfy_edit.py"]
+            cmd_parts.append(f'--image "{img_path.resolve()}"')
+            cmd_parts.append(f"--edit-type {effective_edit_type}")
+            if mask_saved_path:
+                cmd_parts.append(f'--mask "{mask_saved_path}"')
+            for item in ref_items:
+                cmd_parts.append(f'--ref "{item["path"].resolve()}"')
+            if comfy_fast:
+                cmd_parts.append("--fast")
+            if effective_relight:
+                cmd_parts.append("--relight")
+            lines.append("### 路线 C 执行参数建议（2K/4K 大图自动启用局部裁切无损回贴）")
+            lines.append("```text")
+            lines.append(" ".join(cmd_parts))
+            lines.append("```")
+            if effective_relight:
+                lines.append("- **Relight 调光说明**：脚本将自动挂载 Relighting LoRA；若仅在灯槽处画线，将自动温和扩张受光影响区并柔化羽化，严禁在未标注处新增任何灯具。")
+            lines.append("- **回退边界**：若路线 C 节点离线（退出码 `43`），或本次任务涉及在蒙版内新写复杂中文字，请自动平滑回退路线 A（Nano Banana）执行。")
+            lines.append("- **输出保存**：生成新版本文件到同级 `AI\\` 目录（绝不覆盖原图），并验收像素与零增项。")
+        elif restore_composite and exported_boxes:
             cmd_hint = f"请使用 {composite_cmd} " if composite_cmd else "请"
             if mask_saved_path:
                 lines.append(
@@ -1071,6 +1130,9 @@ def cmd_export(req: dict) -> dict:
     return {
         "ok": True,
         "engineMode": engine_mode,
+        "comfyEditType": effective_edit_type if engine_mode == "comfy_route_c" else "",
+        "comfyFast": comfy_fast if engine_mode == "comfy_route_c" else False,
+        "comfyRelight": effective_relight if engine_mode == "comfy_route_c" else False,
         "taskMode": task_mode,
         "annotatedImagePath": str(ann_png.resolve()) if exported_boxes else "",
         "maskImagePath": mask_saved_path,

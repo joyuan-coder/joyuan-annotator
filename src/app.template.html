@@ -1145,6 +1145,11 @@
       cursor: pointer;
       white-space: nowrap;
     }
+    .engine-badge.comfy {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: rgba(16, 185, 129, 0.14);
+      color: #047857;
+    }
     .engine-badge.standard {
       border-color: rgba(100, 116, 139, 0.45);
       background: rgba(100, 116, 139, 0.14);
@@ -1152,10 +1157,32 @@
     }
     @media (prefers-color-scheme: dark) {
       .engine-badge { color: #fbbf24; }
+      .engine-badge.comfy { color: #34d399; }
       .engine-badge.standard { color: #cbd5e1; }
     }
     [data-theme="dark"] .engine-badge { color: #fbbf24; }
+    [data-theme="dark"] .engine-badge.comfy { color: #34d399; }
     [data-theme="dark"] .engine-badge.standard { color: #cbd5e1; }
+    .comfy-opt-row {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+    }
+    .comfy-opt-row.open { display: flex; }
+    .comfy-opt-row label.inline-chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+      font-size: 11px;
+    }
     .engine-hint-mini {
       color: var(--color-text-secondary, #9ca3af);
       overflow: hidden;
@@ -1637,6 +1664,16 @@
             <span id="aspectExpandBadge" class="aspect-badge" title="画幅比例已调整，虚线外延区域将由 AI 自动补全"></span>
           </div>
           <div id="refChipRow" class="ref-chip-row"></div>
+          <div id="comfyOptRow" class="comfy-opt-row" title="路线 C 本地/局域网 ComfyUI 专属局改参数">
+            <select id="comfyEditType" class="select-input" style="flex:1;min-width:96px;padding:2px 5px;font-size:11px">
+              <option value="auto" selected>自动识别局改类型</option>
+              <option value="material">精准换材质</option>
+              <option value="lighting">Relight 调灯光</option>
+              <option value="object">局部改图 / 增删</option>
+            </select>
+            <label class="inline-chk" title="挂载 Turbo 8步加速 LoRA，试稿提速约 2.5 倍"><input id="comfyFastCheck" type="checkbox" checked />⚡8步加速</label>
+            <label class="inline-chk" title="挂载 Relighting 灯光微调 LoRA（光带/色温/暗藏灯带重打光）"><input id="comfyRelightCheck" type="checkbox" />💡Relight</label>
+          </div>
           <div id="guardSwitchBar" class="guard-switch-bar" title="一键注入建筑防跑偏硬约束（同时同步至领航舱状态）">
             <button type="button" class="guard-chip active" data-guard="lock_geometry" title="严格锁死原图相机角度、墙柱结构、开窗比例与构图">🔒 锁结构</button>
             <button type="button" class="guard-chip" data-guard="existing_lights_only" title="仅点亮原图已有灯具与灯槽，严禁 AI 乱加新灯">💡 仅亮已有灯</button>
@@ -1698,6 +1735,10 @@
       </div>
       <div id="engineMetaSummary" class="engine-meta-summary">插件版本：v2.0.0 ｜ 当前引擎：Nano Banana 3</div>
       <div id="engineDetectHint" class="update-pop-ver">正在检测本机可用生图能力...</div>
+      <button id="btnModeComfyC" type="button" class="engine-option">
+        <span class="engine-opt-title">⚡ 路线 C · ComfyUI 免费局改（局改推荐）</span>
+        <span class="engine-opt-desc">专精局部改图、精准换材质与 Relight 调光（0 费用、蒙版外 0px 零漂移、支持 8 步加速与 4K 局部裁切无损回贴）；抠图 / 拆层 / 扩图请切 Banana 3。</span>
+      </button>
       <button id="btnModeBanana3" type="button" class="engine-option">
         <span class="engine-opt-title">🍌 Nano Banana 3 完整模式（推荐）</span>
         <span class="engine-opt-desc">解锁 8K、视觉思考深度、透明 PNG 抠图、一键拆层、AI 材质通道生成与自定义字体参考（需配置 Gemini API 或 Banana 3 生图引擎）。</span>

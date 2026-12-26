@@ -78,9 +78,12 @@ const state = {
   wandSource: "image", // "image" | "idmap"
   wandDirectAllowed: false,
 
-  engineMode: "banana3", // "banana3" | "standard"
+  engineMode: "banana3", // "comfy_route_c" | "banana3" | "standard"
   engineUserOverride: false,
   engineStatus: null,
+  comfyEditType: "auto", // "auto" | "object" | "material" | "lighting"
+  comfyFast: true,
+  comfyRelight: false,
 
   taskMode: "edit", // "edit" | "cutout" | "split" | "segment"
   splitLayers: ["建筑墙顶", "地面", "软装家具", "绿植配景"],
@@ -202,8 +205,13 @@ const enginePopover = $("enginePopover");
 const btnCloseEngine = $("btnCloseEngine");
 const engineMetaSummary = $("engineMetaSummary");
 const engineDetectHint = $("engineDetectHint");
+const btnModeComfyC = $("btnModeComfyC");
 const btnModeBanana3 = $("btnModeBanana3");
 const btnModeStandard = $("btnModeStandard");
+const comfyOptRow = $("comfyOptRow");
+const comfyEditTypeSelect = $("comfyEditType");
+const comfyFastCheck = $("comfyFastCheck");
+const comfyRelightCheck = $("comfyRelightCheck");
 const engineApiWarn = $("engineApiWarn");
 const btnEngineAuto = $("btnEngineAuto");
 const thinkingWrap = $("thinkingWrap");
@@ -348,9 +356,10 @@ function updateSendButtonLabel() {
   const isHighTier = tier === "4K" || tier === "8K";
   btnSend.classList.toggle("high-tier", isHighTier);
   const aspectSt = getAspectState();
+  const isComfy = state.engineMode === "comfy_route_c";
   let modeActionText =
     {
-      edit: "开始改图",
+      edit: isComfy ? "路线 C 免费局改" : "开始改图",
       cutout: "透明抠图",
       split: "一键拆图层",
       segment: "生成通道图",
@@ -361,14 +370,16 @@ function updateSendButtonLabel() {
   }
 
   if (state.canMessage) {
-    btnSend.textContent = isHighTier
+    btnSend.textContent = !isComfy && isHighTier
       ? `发送到对话 · ${modeActionText}（确认 ${tier}）`
       : `发送到对话 · ${modeActionText}`;
-    btnSend.title = isHighTier
+    btnSend.title = isComfy
+      ? "导出精确黑白蒙版与局改参数，发回当前对话优先走路线 C 免费出图（离线自动回退路线 A）"
+      : isHighTier
       ? `高分辨率档位（${tier}）消耗较高，请确认参数与标注区域`
       : "自动导出引导图、黑白蒙版与精确坐标，直接发回当前对话触发出图";
   } else {
-    btnSend.textContent = isHighTier
+    btnSend.textContent = !isComfy && isHighTier
       ? `导出并复制 · ${modeActionText}（${tier}）`
       : `导出并复制 · ${modeActionText}`;
     btnSend.title = "当前为独立全局视图，将导出标注图与蒙版并复制指令到剪贴板";
@@ -516,6 +527,9 @@ function renderModeUI() {
     guardSwitchBar.style.display = state.taskMode === "edit" ? "flex" : "none";
   }
 
+  if (comfyOptRow) {
+    comfyOptRow.classList.toggle("open", state.engineMode === "comfy_route_c" && state.taskMode === "edit");
+  }
   if (modeExtraPanel) {
     modeExtraPanel.innerHTML = "";
     if (state.taskMode === "edit") {
@@ -573,32 +587,57 @@ function renderModeUI() {
 }
 
 function applyEngineModeUI() {
+  const isComfy = state.engineMode === "comfy_route_c";
   const isB3 = state.engineMode === "banana3";
   const pluginVer = state.engineStatus?.pluginVersion || "2.0.0";
   const modelLabel = state.engineStatus?.engineModelLabel || "gemini-nano-banana-3";
   const customName = state.engineStatus?.promptEngineName || "";
+  const comfyLabel = state.engineStatus?.comfyEngineLabel || "ComfyUI Local/LAN GPU";
+  const comfyOnline = Boolean(state.engineStatus?.comfyOnline);
 
   if (versionBadge) {
     versionBadge.textContent = `v${pluginVer}`;
     versionBadge.title = `当前插件版本：v${pluginVer}`;
   }
   if (btnEngineBadge) {
-    btnEngineBadge.textContent = isB3 ? "🍌 Nano Banana 3 ▾" : "⚙ 通用/内置引擎 ▾";
-    btnEngineBadge.classList.toggle("standard", !isB3);
+    btnEngineBadge.textContent = isComfy
+      ? (comfyOnline ? "⚡ 路线 C 免费局改 ● ▾" : "⚡ 路线 C 免费局改 ▾")
+      : isB3
+      ? "🍌 Nano Banana 3 ▾"
+      : "⚙ 通用/内置引擎 ▾";
+    btnEngineBadge.classList.toggle("comfy", isComfy);
+    btnEngineBadge.classList.toggle("standard", !isB3 && !isComfy);
   }
   if (engineMiniHint) {
-    const label = isB3 ? (customName ? `${modelLabel} · ${customName}` : modelLabel) : "兼容内置生图 / Codex";
+    const label = isComfy
+      ? (comfyOnline ? `GPU 在线 · 0费用 0px` : comfyLabel)
+      : isB3
+      ? (customName ? `${modelLabel} · ${customName}` : modelLabel)
+      : "兼容内置生图 / Codex";
     engineMiniHint.textContent = label;
     engineMiniHint.title = label;
   }
   if (engineMetaSummary) {
-    const engDesc = isB3
+    const engDesc = isComfy
+      ? `${comfyLabel}（${comfyOnline ? "GPU 在线" : "待探活/离线自动回退"}）`
+      : isB3
       ? `Nano Banana 3（${modelLabel}${customName ? " / " + customName : ""}）`
       : "通用 / 内置生图引擎（兼容 Codex 等 Agent）";
     engineMetaSummary.textContent = `插件 v${pluginVer} ｜ 生图引擎：${engDesc}`;
   }
   if (thinkingWrap) {
     thinkingWrap.style.display = isB3 ? "inline-flex" : "none";
+  }
+  if (comfyOptRow) {
+    comfyOptRow.classList.toggle("open", isComfy && state.taskMode === "edit");
+  }
+  if (restoreCompositeLabel) {
+    restoreCompositeLabel.textContent = isComfy
+      ? "路线 C 自动按精准蒙版硬锁选区外 0px（4K 自动裁切回贴）"
+      : "改完后选区外自动回贴原片像素（保原片清晰度）";
+  }
+  if (isComfy && restoreCheck) {
+    restoreCheck.checked = true;
   }
   const opt8k = sizeTierSelect?.querySelector('option[value="8K"]');
   if (opt8k) {
@@ -621,8 +660,9 @@ function applyEngineModeUI() {
   if (!isB3 && state.taskMode !== "edit") {
     state.taskMode = "edit";
   }
+  if (btnModeComfyC) btnModeComfyC.classList.toggle("active", isComfy);
   if (btnModeBanana3) btnModeBanana3.classList.toggle("active", isB3);
-  if (btnModeStandard) btnModeStandard.classList.toggle("active", !isB3);
+  if (btnModeStandard) btnModeStandard.classList.toggle("active", !isB3 && !isComfy);
   if (engineDetectHint && state.engineStatus?.reason) {
     engineDetectHint.textContent = state.engineStatus.reason;
   }
@@ -637,7 +677,12 @@ function applyEngineModeUI() {
 function applyDetectedEngineStatus(status) {
   if (!status || typeof status !== "object") return;
   state.engineStatus = status;
-  if (!state.engineUserOverride && (status.recommendedMode === "banana3" || status.recommendedMode === "standard")) {
+  if (
+    !state.engineUserOverride &&
+    (status.recommendedMode === "comfy_route_c" ||
+      status.recommendedMode === "banana3" ||
+      status.recommendedMode === "standard")
+  ) {
     state.engineMode = status.recommendedMode;
   }
   applyEngineModeUI();
@@ -645,7 +690,7 @@ function applyDetectedEngineStatus(status) {
 
 function setTaskMode(mode) {
   if (!["edit", "cutout", "split", "segment"].includes(mode)) return;
-  if (state.engineMode === "standard" && mode !== "edit") {
+  if (state.engineMode !== "banana3" && mode !== "edit") {
     if (enginePopover) enginePopover.classList.add("open");
     showToast("透明抠图 / 一键拆层 / AI通道图 专为 Nano Banana 3 优化，请在右上角确认切换引擎模式", "warn", 3400);
     return;
@@ -1931,7 +1976,10 @@ async function exportAndDispatch(copyOnly = false) {
       imagePath: state.imagePath,
       baseImagePath: state.baseImagePath || undefined,
       idMapPath: state.idMapPath || undefined,
-      engineMode: state.engineMode,
+      engineMode: legacyCompat && state.engineMode === "comfy_route_c" ? "banana3" : state.engineMode,
+      comfyEditType: !legacyCompat && state.engineMode === "comfy_route_c" ? (comfyEditTypeSelect?.value || state.comfyEditType) : undefined,
+      comfyFast: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyFastCheck?.checked ?? state.comfyFast) : undefined,
+      comfyRelight: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyRelightCheck?.checked ?? state.comfyRelight) : undefined,
       taskMode: state.taskMode,
       splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
       refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
@@ -2457,6 +2505,14 @@ canvas.addEventListener("pointerup", (e) => {
       renderLexiconHeader();
       maybeAutoRecommendThinking();
       if (isLightStrip) {
+        if (state.engineMode === "comfy_route_c") {
+          state.comfyRelight = true;
+          if (comfyRelightCheck) comfyRelightCheck.checked = true;
+          if ((comfyEditTypeSelect?.value || state.comfyEditType) === "auto") {
+            state.comfyEditType = "lighting";
+            if (comfyEditTypeSelect) comfyEditTypeSelect.value = "lighting";
+          }
+        }
         showToast("已生成手绘光带路径与打光指令", "success", 2000);
       }
     }
@@ -2948,6 +3004,15 @@ if (btnCloseEngine) {
     if (enginePopover) enginePopover.classList.remove("open");
   });
 }
+if (btnModeComfyC) {
+  btnModeComfyC.addEventListener("click", () => {
+    state.engineUserOverride = true;
+    state.engineMode = "comfy_route_c";
+    applyEngineModeUI();
+    if (enginePopover) enginePopover.classList.remove("open");
+    showToast("已切至路线 C 免费局改模式（0 费用 · 蒙版外 0px 零漂移）", "success", 2400);
+  });
+}
 if (btnModeBanana3) {
   btnModeBanana3.addEventListener("click", () => {
     state.engineUserOverride = true;
@@ -2965,12 +3030,37 @@ if (btnModeStandard) {
     showToast("已切至通用生图兼容模式（适配内置生图 / Codex）", "info", 2400);
   });
 }
+if (comfyEditTypeSelect) {
+  comfyEditTypeSelect.addEventListener("change", () => {
+    state.comfyEditType = comfyEditTypeSelect.value;
+    if (state.comfyEditType === "lighting" && comfyRelightCheck) {
+      comfyRelightCheck.checked = true;
+      state.comfyRelight = true;
+    }
+  });
+}
+if (comfyFastCheck) {
+  comfyFastCheck.addEventListener("change", () => {
+    state.comfyFast = Boolean(comfyFastCheck.checked);
+  });
+}
+if (comfyRelightCheck) {
+  comfyRelightCheck.addEventListener("change", () => {
+    state.comfyRelight = Boolean(comfyRelightCheck.checked);
+  });
+}
 if (btnEngineAuto) {
   btnEngineAuto.addEventListener("click", () => {
     state.engineUserOverride = false;
     if (state.engineStatus) {
       applyDetectedEngineStatus(state.engineStatus);
-      showToast(`已恢复自动检测：${state.engineMode === "banana3" ? "Nano Banana 3" : "通用兼容模式"}`, "info", 2200);
+      const label =
+        state.engineMode === "comfy_route_c"
+          ? "路线 C 免费局改"
+          : state.engineMode === "banana3"
+          ? "Nano Banana 3"
+          : "通用兼容模式";
+      showToast(`已恢复自动检测：${label}`, "info", 2200);
     }
   });
 }

@@ -158,6 +158,10 @@ try {
   assert.ok(c0?.text?.includes('id="aspectRatio"'), "app.html missing v2.2 aspectRatio select");
   assert.ok(c0?.text?.includes('id="guardSwitchBar"'), "app.html missing v2.4 guardSwitchBar");
   assert.ok(c0?.text?.includes("熄灭灯带"), "app.html missing v2.4 light-strip OFF option");
+  assert.ok(c0?.text?.includes("btnModeComfyC"), "app.html missing Route C btnModeComfyC");
+  assert.ok(c0?.text?.includes("comfyOptRow"), "app.html missing Route C comfyOptRow");
+  assert.ok(c0?.text?.includes("comfyFastCheck"), "app.html missing Route C comfyFastCheck");
+  assert.ok(c0?.text?.includes("comfyRelightCheck"), "app.html missing Route C comfyRelightCheck");
   console.log("3. RESOURCE:", { uri: c0.uri, mimeType: c0.mimeType, len: c0.text.length });
 
   const lexRes = await rpc("tools/call", { name: "app_get_lexicon", arguments: {} });
@@ -169,7 +173,7 @@ try {
   const engRes = await rpc("tools/call", { name: "app_get_engine_status", arguments: {} });
   const engData = engRes.result?.structuredContent;
   assert.equal(engData?.ok, true, "app_get_engine_status failed");
-  assert.ok(["banana3", "standard"].includes(engData?.recommendedMode), "unexpected recommendedMode");
+  assert.ok(["comfy_route_c", "banana3", "standard"].includes(engData?.recommendedMode), `unexpected recommendedMode: ${engData?.recommendedMode}`);
   assert.ok(typeof engData?.pluginVersion === "string" && engData.pluginVersion.length >= 5, "missing pluginVersion");
   assert.ok(typeof engData?.engineModelLabel === "string" && engData.engineModelLabel.length > 0, "missing engineModelLabel");
   console.log("3b2. ENGINE_STATUS:", {
@@ -486,6 +490,66 @@ try {
   assert.equal(cockpitState.modules?.annotator?.recipeHint, "light_strip_enhance");
   assert.ok(cockpitState.modules?.annotator?.guardSwitches?.includes("json_guard"));
   console.log("7i. V2.4 PIN FIX + GUARD SWITCHES + JSON GUARD + COCKPIT v1.1 SYNC OK");
+
+  // 7j. Route C (ComfyUI free local edit) material & auto-detected lighting exports
+  const expC1 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "comfy_route_c",
+      comfyFast: true,
+      taskMode: "edit",
+      refImages: [{ path: refImg, role: "material" }],
+      boxes: [
+        {
+          x1: 0.1,
+          y1: 0.2,
+          x2: 0.4,
+          y2: 0.5,
+          shape: "polygon",
+          points: [[0.1, 0.2], [0.4, 0.2], [0.38, 0.5], [0.12, 0.5]],
+          tag: "换材质",
+          instruction: "沙发改为焦糖色哑光真皮",
+        },
+      ],
+    },
+  });
+  const edC1 = expC1.result?.structuredContent;
+  assert.equal(edC1?.ok, true, `Route C material export failed: ${JSON.stringify(edC1)}`);
+  assert.equal(edC1.engineMode, "comfy_route_c");
+  assert.equal(edC1.comfyEditType, "material");
+  assert.ok(edC1.maskImagePath && fs.existsSync(edC1.maskImagePath), "missing Route C mask PNG");
+  assert.ok(edC1.message.includes("--edit-type material"), "missing --edit-type material");
+  assert.ok(edC1.message.includes("--mask"), "missing --mask");
+  assert.ok(edC1.message.includes("--fast"), "missing --fast");
+
+  const expC2 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "comfy_route_c",
+      comfyEditType: "auto",
+      comfyFast: true,
+      taskMode: "edit",
+      boxes: [
+        {
+          x1: 0.2,
+          y1: 0.2,
+          x2: 0.6,
+          y2: 0.35,
+          shape: "brush",
+          strokes: [{ points: [[0.22, 0.25], [0.58, 0.28]], radius: 0.02 }],
+          tag: "光带 3000K",
+          instruction: "沿格栅顶部点亮 3000K 暖光暗藏灯带",
+        },
+      ],
+    },
+  });
+  const edC2 = expC2.result?.structuredContent;
+  assert.equal(edC2?.ok, true, `Route C lighting export failed: ${JSON.stringify(edC2)}`);
+  assert.equal(edC2.comfyEditType, "lighting", "expected auto-detected lighting edit type");
+  assert.ok(edC2.message.includes("--relight"), "expected --relight flag for lighting edit");
+  console.log("7j. ROUTE C COMFYUI MATERIAL + AUTO RELIGHT EXPORT OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });
