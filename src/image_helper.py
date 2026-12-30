@@ -175,13 +175,13 @@ def _collect_history_snapshots(img_path: Path, limit: int = 8) -> list[dict]:
     img_stem_l = img_path.stem.lower()
     img_res_l = str(img_path.resolve()).lower()
 
-    def sort_key(fp: Path) -> tuple[int, float]:
+    def sort_key(fp: Path) -> tuple[int, int, str]:
         same = 1 if fp.name.lower().startswith(f"{img_stem_l}_annotations_") else 0
         try:
-            mt = fp.stat().st_mtime
+            mt_ns = fp.stat().st_mtime_ns
         except OSError:
-            mt = 0.0
-        return (same, mt)
+            mt_ns = 0
+        return (same, mt_ns, fp.name)
 
     files.sort(key=sort_key, reverse=True)
     out: list[dict] = []
@@ -1118,8 +1118,19 @@ def cmd_export(req: dict) -> dict:
         ann_dir = parent_dir / "AI" / "_annotations"
     ann_dir.mkdir(parents=True, exist_ok=True)
 
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    now_dt = datetime.now()
+    base_ts = now_dt.strftime("%Y%m%d_%H%M%S_") + f"{now_dt.microsecond // 1000:03d}"
     stem = img_path.stem
+    ts = base_ts
+    seq = 2
+    while (
+        (ann_dir / f"{stem}_annotations_{ts}.json").exists()
+        or (ann_dir / f"{stem}_annotated_{ts}.png").exists()
+        or (ann_dir / f"{stem}_mask_{ts}.png").exists()
+        or (ann_dir / f"{stem}_protect_mask_{ts}.png").exists()
+    ):
+        ts = f"{base_ts}_{seq:02d}"
+        seq += 1
     ann_png = ann_dir / f"{stem}_annotated_{ts}.png"
     ann_json = ann_dir / f"{stem}_annotations_{ts}.json"
     mask_png = ann_dir / f"{stem}_mask_{ts}.png"
@@ -1139,7 +1150,7 @@ def cmd_export(req: dict) -> dict:
         merged.save(ann_png, format="PNG", optimize=True)
 
     meta = {
-        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "created_at": now_dt.isoformat(timespec="milliseconds"),
         "engine_mode": engine_mode,
         "comfy_edit_type": comfy_edit_type,
         "comfy_ai_strength": comfy_ai_strength,

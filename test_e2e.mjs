@@ -672,19 +672,37 @@ try {
   const cockpitState27 = JSON.parse(fs.readFileSync(cockpitStatePath, "utf8"));
   assert.equal(cockpitState27.modules?.annotator?.lightGizmo?.azimuth, -45, "cockpit_state missing lightGizmo");
 
-  // Reload image and verify historySnapshots auto-discovery returns recent annotations (including v2.6 protect/light_strip & v2.7 gizmo)
+  // Rapid back-to-back export within the same second must never overwrite previous snapshot
+  const expV27b = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "comfy_route_c",
+      taskMode: "edit",
+      globalNote: "同秒第二次快速导出防覆盖校验",
+      boxes: [],
+    },
+  });
+  const ed27b = expV27b.result?.structuredContent;
+  assert.equal(ed27b?.ok, true, `rapid second export failed: ${JSON.stringify(ed27b)}`);
+  assert.notEqual(ed27b.annotationJsonPath, ed27.annotationJsonPath, "same-second export overwrote previous JSON path");
+  assert.ok(fs.existsSync(ed27.annotationJsonPath) && fs.existsSync(ed27b.annotationJsonPath), "both rapid snapshots must exist on disk");
+
+  // Reload image and verify historySnapshots auto-discovery returns recent annotations (including v2.6 protect/light_strip & v2.7 gizmo & rapid second export)
   const reloadRes = await rpc("tools/call", {
     name: "app_load_image",
     arguments: { imagePath: testImg, maxEdge: 800 },
   });
   const reloadData = reloadRes.result?.structuredContent;
   assert.equal(reloadData?.ok, true);
-  assert.ok(Array.isArray(reloadData.historySnapshots) && reloadData.historySnapshots.length >= 2, "expected >=2 discovered historySnapshots");
+  assert.ok(Array.isArray(reloadData.historySnapshots) && reloadData.historySnapshots.length >= 3, "expected >=3 discovered historySnapshots");
   const hasGizmoSnap = reloadData.historySnapshots.some((s) => s.snapshot?.lightGizmo?.azimuth === -45);
   const hasProtectSnap = reloadData.historySnapshots.some((s) => s.protectCount === 1 && s.snapshot?.boxes?.some((b) => b.shape === "light_strip"));
+  const hasRapidSnap = reloadData.historySnapshots.some((s) => s.snapshot?.globalNote?.includes("防覆盖校验"));
   assert.ok(hasGizmoSnap, "historySnapshots missing v2.7 gizmo snapshot");
   assert.ok(hasProtectSnap, "historySnapshots missing v2.6 protect + light_strip snapshot");
-  console.log("7l. V2.7 3D LIGHT GIZMO + HISTORY SNAPSHOTS AUTO-DISCOVERY OK:", { count: reloadData.historySnapshots.length });
+  assert.ok(hasRapidSnap, "historySnapshots missing rapid back-to-back snapshot");
+  console.log("7l. V2.7 3D LIGHT GIZMO + RAPID NO-OVERWRITE + HISTORY SNAPSHOTS AUTO-DISCOVERY OK:", { count: reloadData.historySnapshots.length });
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });
