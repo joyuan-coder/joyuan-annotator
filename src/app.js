@@ -24,7 +24,7 @@ const BOX_COLORS = [
 ];
 
 const QUICK_TAGS = ["换材质", "删杂物", "调灯光", "改造型", "去文字", "保原片肌理"];
-const SHAPE_LABELS = { rect: "框选", polygon: "多边形", brush: "画笔", wand: "魔棒" };
+const SHAPE_LABELS = { rect: "框选", polygon: "多边形", brush: "画笔", wand: "魔棒", pin: "引线点选", light_strip: "矢量光带" };
 const SPLIT_LAYER_PRESETS = ["背景/天空", "建筑墙顶", "地面", "软装家具", "绿植配景", "招牌文字"];
 const ASPECT_RATIO_TABLE = [
   ["16:9", 16 / 9],
@@ -70,6 +70,9 @@ const state = {
   imgDataCache: null,
   baseImgEl: null,
   comparingBase: false,
+  splitCompare: false,
+  splitRatio: 0.5,
+  alignGrid: false,
 
   idMapPath: "",
   idMapImgEl: null,
@@ -82,13 +85,14 @@ const state = {
   engineUserOverride: false,
   engineStatus: null,
   comfyEditType: "auto", // "auto" | "object" | "material" | "lighting"
+  comfyAiStrength: "",
   comfyFast: true,
   comfyRelight: false,
 
   taskMode: "edit", // "edit" | "cutout" | "split" | "segment"
   splitLayers: ["建筑墙顶", "地面", "软装家具", "绿植配景"],
 
-  tool: "box", // "box" | "polygon" | "brush" | "wand" | "arrow" | "pan" | "eyedropper"
+  tool: "box", // "box" | "protect" | "pin" | "polygon" | "brush" | "light" | "wand" | "arrow" | "pan" | "eyedropper"
   prevToolBeforeEyedropper: "box",
   eyedropperTargetUid: null,
   spaceHeld: false,
@@ -96,20 +100,23 @@ const state = {
   offsetX: 0,
   offsetY: 0,
 
-  boxes: [], // [{ uid, shape, x1, y1, x2, y2, points?, strokes?, maskDataUrl?, wandMeta?, _mask?, _maskWidth?, _maskHeight?, _overlayCanvas?, arrow?, hexColor?, tag, instruction }]
+  boxes: [], // [{ uid, role?, shape, x1, y1, x2, y2, points?, strokes?, line?, lightMeta?, maskDataUrl?, wandMeta?, _mask?, _maskWidth?, _maskHeight?, _overlayCanvas?, arrow?, hexColor?, tag, instruction }]
   selectedUid: null,
   nextUid: 1,
 
-  dragMode: null, // null | "create" | "move" | "resize" | "pan" | "brush" | "arrow"
-  resizeCorner: null, // "tl" | "tr" | "bl" | "br"
+  dragMode: null, // null | "split" | "create" | "move" | "resize" | "pan" | "brush" | "arrow" | "light-create" | "light-endpoint" | "light-move"
+  resizeCorner: null, // "tl" | "tr" | "bl" | "br" | "start" | "end"
   dragStartClient: { x: 0, y: 0 },
   dragStartImg: { x: 0, y: 0 },
   dragStartOffset: { x: 0, y: 0 },
   dragOrigBox: null,
   draftBox: null,
+  draftLightStrip: null, // { x1, y1, x2, y2 }
   draftPolygon: [], // [[nx, ny], ...]
   cursorNorm: null,
   brushRadiusPx: 26,
+  lightIntensity: 100,
+  lightWidthPx: 18,
   draftStroke: null,
   wandTolerance: 24,
   wandContiguous: true,
@@ -152,6 +159,7 @@ const boxList = $("boxList");
 const boxCountEl = $("boxCount");
 
 const btnBoxTool = $("btnBoxTool");
+const btnProtectTool = $("btnProtectTool");
 const btnPinTool = $("btnPinTool");
 const btnPolyTool = $("btnPolyTool");
 const btnBrushTool = $("btnBrushTool");
@@ -161,6 +169,7 @@ const btnArrowTool = $("btnArrowTool");
 const btnPanTool = $("btnPanTool");
 
 const subToolbar = $("subToolbar");
+const subProtect = $("subProtect");
 const subPoly = $("subPoly");
 const subPin = $("subPin");
 const pinKindSelect = $("pinKindSelect");
@@ -168,8 +177,10 @@ const subBrush = $("subBrush");
 const subLight = $("subLight");
 const lightTempSelect = $("lightTempSelect");
 const lightDirSelect = $("lightDirSelect");
-const lightPowerSelect = $("lightPowerSelect");
+const lightIntensityRange = $("lightIntensityRange");
+const lightIntensityVal = $("lightIntensityVal");
 const lightWidthRange = $("lightWidthRange");
+const btnLightSyncAll = $("btnLightSyncAll");
 const btnMatQuick = $("btnMatQuick");
 const matQuickPanel = $("matQuickPanel");
 const matToneSelect = $("matToneSelect");
@@ -210,6 +221,7 @@ const btnModeBanana3 = $("btnModeBanana3");
 const btnModeStandard = $("btnModeStandard");
 const comfyOptRow = $("comfyOptRow");
 const comfyEditTypeSelect = $("comfyEditType");
+const comfyAiStrengthSelect = $("comfyAiStrength");
 const comfyFastCheck = $("comfyFastCheck");
 const comfyRelightCheck = $("comfyRelightCheck");
 const engineApiWarn = $("engineApiWarn");
@@ -219,6 +231,8 @@ const versionBadge = $("versionBadge");
 const btnCheckUpdateNow = $("btnCheckUpdateNow");
 
 const btnCompare = $("btnCompare");
+const btnSplitCompare = $("btnSplitCompare");
+const btnAlignGrid = $("btnAlignGrid");
 const btnUndo = $("btnUndo");
 const btnClear = $("btnClear");
 const btnSend = $("btnSend");
@@ -514,6 +528,138 @@ function getNormalizedBrushRadius() {
   return Math.max(0.004, Math.min(0.12, state.brushRadiusPx / minPreview));
 }
 
+function getCurrentLightMeta() {
+  const [kelvin, colorHex, label] = (lightTempSelect?.value || "3000K|#ffe1a8|3000K 暖白").split("|");
+  const direction = lightDirSelect?.value || "双侧漫射";
+  const intensity = Number(lightIntensityRange?.value || state.lightIntensity || 100);
+  const widthPx = Number(lightWidthRange?.value || state.lightWidthPx || 18);
+  return {
+    kelvin: kelvin || "3000K",
+    colorHex: (colorHex || "#FFE1A8").toUpperCase(),
+    label: label || "3000K 暖白",
+    direction,
+    intensity,
+    widthPx,
+  };
+}
+
+function buildLightStripSpec(meta) {
+  const m = meta || getCurrentLightMeta();
+  const intensityWord = m.intensity <= 70 ? "柔和氛围光" : m.intensity >= 130 ? "明亮重点洗墙光" : "适中均匀洗墙光";
+  if (m.kelvin === "OFF") {
+    return {
+      tag: "熄灭灯带",
+      hexColor: m.colorHex || "#64748B",
+      instruction:
+        "精准关闭并熄灭矢量光带起止锚点路径处的灯带/灯具，恢复自然无发光的暗槽阴影深度与真实墙顶材质肌理，成图彻底移除矢量锚点与指引线",
+    };
+  }
+  if (m.kelvin === "KEEP") {
+    return {
+      tag: `仅亮已有灯 · ${m.intensity}%`,
+      hexColor: m.colorHex || "#FCD34D",
+      instruction: `仅点亮起止锚点处原图已有的灯槽/灯具（${m.direction}，亮度 ${m.intensity}% ${intensityWord}，物理平方反比衰减），严禁新增任何额外灯具，成图彻底移除指引线`,
+    };
+  }
+  return {
+    tag: `光带 ${m.kelvin} · ${m.intensity}%`,
+    hexColor: m.colorHex || "#FFE1A8",
+    instruction: `沿矢量起止锚点隐蔽灯槽新增 ${m.label} 暗藏线性 LED 洗墙光带（${m.direction}，亮度 ${m.intensity}% ${intensityWord}，见光不见灯：严禁生成外露灯条实体，仅呈现柔和出光边缘与相邻材质自然衰减光晕，成图彻底移除锚点与指引线）`,
+  };
+}
+
+function snapLineEndpoint(x1, y1, x2, y2, shiftKey) {
+  if (!shiftKey || !state.imgEl) return { x: clamp01(x2), y: clamp01(y2) };
+  const w = state.imgEl.naturalWidth || 1;
+  const h = state.imgEl.naturalHeight || 1;
+  const dxPx = (x2 - x1) * w;
+  const dyPx = (y2 - y1) * h;
+  const len = Math.hypot(dxPx, dyPx);
+  if (len < 1) return { x: clamp01(x2), y: clamp01(y2) };
+  const angle = Math.atan2(dyPx, dxPx);
+  const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+  return {
+    x: clamp01(x1 + (Math.cos(snapped) * len) / w),
+    y: clamp01(y1 + (Math.sin(snapped) * len) / h),
+  };
+}
+
+function syncAllLightStrips() {
+  const strips = state.boxes.filter((b) => b.role !== "protect" && b.shape === "light_strip");
+  if (!strips.length) {
+    showToast("画布上还没有矢量光带，请先用「光带」工具拖拽绘制", "info", 2200);
+    return;
+  }
+  const meta = getCurrentLightMeta();
+  const spec = buildLightStripSpec(meta);
+  strips.forEach((b) => {
+    b.lightMeta = { ...meta };
+    b.tag = spec.tag;
+    b.hexColor = spec.hexColor;
+    b.instruction = spec.instruction;
+    Object.assign(b, computeRegionBbox(b));
+  });
+  renderBoxList();
+  draw();
+  showToast(`已一键同步 ${strips.length} 条矢量光带（${meta.label} · ${meta.direction} · ${meta.intensity}%）`, "success", 2400);
+}
+
+function updateSplitAndAlignUI() {
+  if (btnSplitCompare) {
+    btnSplitCompare.classList.toggle("split-active", Boolean(state.splitCompare && state.baseImgEl));
+    btnSplitCompare.textContent = state.splitCompare && state.baseImgEl ? "⚖️ 退出拉帘" : "⚖️ 拉帘";
+  }
+  if (btnAlignGrid) {
+    btnAlignGrid.classList.toggle("align-active", Boolean(state.alignGrid));
+  }
+}
+
+async function toggleSplitCompare() {
+  if (!state.imgEl) {
+    showToast("请先打开一张主图，再开启左右拉帘对比", "info", 2000);
+    return;
+  }
+  if (state.splitCompare) {
+    state.splitCompare = false;
+    updateSplitAndAlignUI();
+    draw();
+    return;
+  }
+  if (!state.baseImgEl) {
+    setBusy(true, "请选择一张用于左右拉帘对比的底图（如 SU 白模或上一版效果图）...");
+    try {
+      const picked = await app.callServerTool({
+        name: "app_pick_file",
+        arguments: { initialDir: state.projectDir || "" },
+      });
+      const p = picked?.structuredContent?.path;
+      if (!p || picked?.structuredContent?.cancelled) return;
+      const bRes = await app.callServerTool({
+        name: "app_load_image",
+        arguments: { imagePath: p, maxEdge: 1600 },
+      });
+      const bData = bRes?.structuredContent || {};
+      if (!bData.ok || !bData.dataUrl) {
+        showToast(bData.error || "对比图加载失败", "error", 3200);
+        return;
+      }
+      state.baseImgEl = await loadImageElement(bData.dataUrl);
+      state.baseImagePath = bData.path || p;
+      btnCompare.style.display = "inline-flex";
+    } catch (err) {
+      showToast(`选图失败: ${err?.message || err}`, "error", 3200);
+      return;
+    } finally {
+      setBusy(false);
+    }
+  }
+  state.comparingBase = false;
+  state.splitCompare = true;
+  updateSplitAndAlignUI();
+  draw();
+  showToast("已开启原位左右拉帘对比，拖动中间白色手柄即可核验前后变化（配合「📐 对齐线」可硬检 0px 结构对齐）", "success", 3200);
+}
+
 function renderModeUI() {
   if (modeBar) {
     modeBar.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -703,6 +849,7 @@ function setTaskMode(mode) {
 function updateSubToolbar() {
   if (!subToolbar) return;
   const groups = {
+    protect: subProtect,
     pin: subPin,
     polygon: subPoly,
     brush: subBrush,
@@ -744,12 +891,13 @@ function setTool(tool) {
   }
   state.tool = tool;
   btnBoxTool.classList.toggle("active", tool === "box");
+  btnProtectTool?.classList.toggle("protect-active", tool === "protect");
   btnPinTool?.classList.toggle("active", tool === "pin");
   btnPolyTool?.classList.toggle("active", tool === "polygon");
   btnBrushTool?.classList.toggle("active", tool === "brush");
   btnLightTool?.classList.toggle("light-active", tool === "light");
   if (tool === "light" && lightWidthRange) {
-    state.brushSizePx = Number(lightWidthRange.value) || 16;
+    state.lightWidthPx = Number(lightWidthRange.value) || 18;
   }
   btnWandTool?.classList.toggle("active", tool === "wand");
   btnArrowTool?.classList.toggle("active", tool === "arrow");
@@ -839,6 +987,16 @@ function hitTestBox(clientX, clientY) {
 
   if (state.selectedUid != null) {
     const sel = state.boxes.find((b) => b.uid === state.selectedUid);
+    if (sel && sel.shape === "light_strip" && sel.line) {
+      const sPt = normToCanvas(sel.line.x1, sel.line.y1);
+      const ePt = normToCanvas(sel.line.x2, sel.line.y2);
+      if (Math.hypot(px - sPt.x, py - sPt.y) <= handleR + 2) {
+        return { box: sel, mode: "light-endpoint", corner: "start" };
+      }
+      if (Math.hypot(px - ePt.x, py - ePt.y) <= handleR + 2) {
+        return { box: sel, mode: "light-endpoint", corner: "end" };
+      }
+    }
     if (sel && (sel.shape || "rect") === "rect") {
       const p1 = normToCanvas(sel.x1, sel.y1);
       const p2 = normToCanvas(sel.x2, sel.y2);
@@ -860,7 +1018,11 @@ function hitTestBox(clientX, clientY) {
   for (let i = state.boxes.length - 1; i >= 0; i--) {
     const b = state.boxes[i];
     if (hitTestRegion(b, normPt.x, normPt.y)) {
-      return { box: b, mode: (b.shape || "rect") === "rect" ? "move" : "select", corner: null };
+      const sh = b.shape || "rect";
+      if (sh === "light_strip") {
+        return { box: b, mode: "light-move", corner: null };
+      }
+      return { box: b, mode: sh === "rect" ? "move" : "select", corner: null };
     }
   }
   return null;
@@ -1009,11 +1171,54 @@ function draw() {
 
   ctx.drawImage(activeImg, state.offsetX, state.offsetY, drawW, drawH);
 
+  // 原位左右拉帘 A/B 对比（左：底图 BEFORE / 右：当前图 AFTER）
+  const splitActive = Boolean(state.splitCompare && state.baseImgEl && !state.comparingBase);
+  const splitX = state.offsetX + drawW * state.splitRatio;
+  if (splitActive) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(state.offsetX, state.offsetY, Math.max(0, splitX - state.offsetX), drawH);
+    ctx.clip();
+    ctx.drawImage(state.baseImgEl, state.offsetX, state.offsetY, drawW, drawH);
+    ctx.restore();
+  }
+
   // Overlay Material ID / Segmentation map if loaded
-  if (!state.comparingBase && state.idMapImgEl && state.idMapOpacity > 0) {
+  if (!state.comparingBase && !splitActive && state.idMapImgEl && state.idMapOpacity > 0) {
     ctx.save();
     ctx.globalAlpha = state.idMapOpacity;
     ctx.drawImage(state.idMapImgEl, state.offsetX, state.offsetY, drawW, drawH);
+    ctx.restore();
+  }
+
+  // 红色垂直校准线 + 青色水平基准线（0px 结构对齐检测）
+  if (state.alignGrid) {
+    ctx.save();
+    const vCount = 8;
+    ctx.lineWidth = 1.25;
+    for (let i = 1; i <= vCount; i++) {
+      const gx = state.offsetX + (drawW * i) / (vCount + 1);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.82)";
+      ctx.beginPath();
+      ctx.moveTo(gx, state.offsetY);
+      ctx.lineTo(gx, state.offsetY + drawH);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(220, 38, 38, 0.88)";
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(`V${i}`, gx, state.offsetY + 4);
+    }
+    [1 / 3, 2 / 3].forEach((ratio) => {
+      const gy = state.offsetY + drawH * ratio;
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.68)";
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(state.offsetX, gy);
+      ctx.lineTo(state.offsetX + drawW, gy);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
     ctx.restore();
   }
 
@@ -1064,17 +1269,149 @@ function draw() {
     return;
   }
 
-  // Render committed regions
-  state.boxes.forEach((b, idx) => {
-    const col = getBoxColor(idx);
+  // Render committed regions (independent numbering for edit vs blue protect regions)
+  let editSeq = 0;
+  let protSeq = 0;
+  state.boxes.forEach((b) => {
+    const isProtect = b.role === "protect";
     const isSel = b.uid === state.selectedUid;
     const shape = b.shape || "rect";
     const p1 = normToCanvas(b.x1, b.y1);
     const p2 = normToCanvas(b.x2, b.y2);
     let badgeAnchor = { x: p1.x, y: p1.y };
 
+    if (isProtect) {
+      protSeq += 1;
+      const bw = p2.x - p1.x;
+      const bh = p2.y - p1.y;
+      ctx.save();
+      ctx.fillStyle = isSel ? "rgba(37, 99, 235, 0.25)" : "rgba(37, 99, 235, 0.14)";
+      ctx.fillRect(p1.x, p1.y, bw, bh);
+      ctx.setLineDash([7, 4]);
+      ctx.strokeStyle = "#2563eb";
+      ctx.lineWidth = isSel ? 2.8 : 2.2;
+      ctx.strokeRect(p1.x, p1.y, bw, bh);
+      ctx.setLineDash([]);
+
+      if (isSel) {
+        const handles = [
+          [p1.x, p1.y],
+          [p2.x, p1.y],
+          [p1.x, p2.y],
+          [p2.x, p2.y],
+        ];
+        for (const [hx, hy] of handles) {
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#2563eb";
+          ctx.stroke();
+        }
+      }
+
+      const r = 12;
+      const bx = Math.min(state.offsetX + drawW - r - 2, Math.max(state.offsetX + r + 2, p1.x + r));
+      const by = Math.min(state.offsetY + drawH - r - 2, Math.max(state.offsetY + r + 2, p1.y + r));
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fillStyle = "#2563eb";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 10.5px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`P${protSeq}`, bx, by + 0.5);
+
+      const lx = Math.min(state.offsetX + drawW - 44, bx + r + 4);
+      const ly = by - 9;
+      ctx.fillStyle = "rgba(30, 58, 138, 0.9)";
+      ctx.beginPath();
+      ctx.roundRect(lx, ly, 40, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 9.5px system-ui, sans-serif";
+      ctx.fillText("LOCK", lx + 20, ly + 9.5);
+      ctx.restore();
+      return;
+    }
+
+    editSeq += 1;
+    const idx = editSeq - 1;
+    const col = getBoxColor(idx);
+
     ctx.save();
-    if (shape === "pin") {
+    if (shape === "light_strip" && b.line) {
+      const sPt = normToCanvas(b.line.x1, b.line.y1);
+      const ePt = normToCanvas(b.line.x2, b.line.y2);
+      badgeAnchor = sPt;
+      const lHex = b.lightMeta?.colorHex || b.hexColor || "#FFE1A8";
+      const isOff = b.lightMeta?.kelvin === "OFF";
+      const wPx = Number(b.lightMeta?.widthPx || 18);
+      const glowW = Math.max(10, (wPx * drawW) / 680);
+
+      // Soft outer glow
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(sPt.x, sPt.y);
+      ctx.lineTo(ePt.x, ePt.y);
+      ctx.strokeStyle = isOff ? "rgba(100, 116, 139, 0.45)" : lHex;
+      ctx.globalAlpha = isOff ? 0.55 : Math.min(0.65, 0.25 + ((b.lightMeta?.intensity || 100) / 180) * 0.35);
+      ctx.lineWidth = glowW;
+      ctx.stroke();
+
+      // Core vector line
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.moveTo(sPt.x, sPt.y);
+      ctx.lineTo(ePt.x, ePt.y);
+      if (isOff) ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = isOff ? "#94a3b8" : lHex;
+      ctx.lineWidth = isSel ? 4.2 : 3.2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Normal diffusion tick arrows at midpoint
+      const mdx = ePt.x - sPt.x;
+      const mdy = ePt.y - sPt.y;
+      const mlen = Math.hypot(mdx, mdy);
+      if (mlen > 24 && !isOff) {
+        const mx = (sPt.x + ePt.x) / 2;
+        const my = (sPt.y + ePt.y) / 2;
+        const nxv = -mdy / mlen;
+        const nyv = mdx / mlen;
+        const dirText = b.lightMeta?.direction || "双侧漫射";
+        const dirs =
+          dirText.includes("左") || dirText.includes("顶")
+            ? [1]
+            : dirText.includes("右") || dirText.includes("下")
+            ? [-1]
+            : [1, -1];
+        ctx.strokeStyle = "#fde68a";
+        ctx.lineWidth = 1.8;
+        dirs.forEach((sgn) => {
+          ctx.beginPath();
+          ctx.moveTo(mx + nxv * sgn * 6, my + nyv * sgn * 6);
+          ctx.lineTo(mx + nxv * sgn * 18, my + nyv * sgn * 18);
+          ctx.stroke();
+        });
+      }
+
+      // Draggable anchor endpoints
+      [sPt, ePt].forEach((pt) => {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, isSel ? 6.5 : 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = isOff ? "#64748b" : "#fbbf24";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+      });
+    } else if (shape === "pin") {
       const tx = state.offsetX + ((b.x1 + b.x2) / 2) * drawW;
       const ty = state.offsetY + ((b.y1 + b.y2) / 2) * drawH;
       const lx = b.pinLeader ? state.offsetX + b.pinLeader.fromX * drawW : tx + 34;
@@ -1193,17 +1530,60 @@ function draw() {
   });
 
   // Draft previews
-  const nextCol = getBoxColor(state.boxes.length);
+  const nextCol = getBoxColor(editSeq);
   if (state.draftBox) {
     const p1 = normToCanvas(Math.min(state.draftBox.x1, state.draftBox.x2), Math.min(state.draftBox.y1, state.draftBox.y2));
     const p2 = normToCanvas(Math.max(state.draftBox.x1, state.draftBox.x2), Math.max(state.draftBox.y1, state.draftBox.y2));
+    const isProtDraft = state.tool === "protect";
     ctx.save();
-    ctx.fillStyle = nextCol.activeFill;
+    ctx.fillStyle = isProtDraft ? "rgba(37, 99, 235, 0.22)" : nextCol.activeFill;
     ctx.fillRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
     ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = nextCol.hex;
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = isProtDraft ? "#2563eb" : nextCol.hex;
+    ctx.lineWidth = 2.2;
     ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
+    ctx.restore();
+  }
+
+  if (state.draftLightStrip) {
+    const sPt = normToCanvas(state.draftLightStrip.x1, state.draftLightStrip.y1);
+    const ePt = normToCanvas(state.draftLightStrip.x2, state.draftLightStrip.y2);
+    const meta = getCurrentLightMeta();
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(sPt.x, sPt.y);
+    ctx.lineTo(ePt.x, ePt.y);
+    ctx.strokeStyle = meta.colorHex || "#FFE1A8";
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = Math.max(10, (meta.widthPx * drawW) / 680);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    [sPt, ePt].forEach((pt) => {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = "#fbbf24";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    });
+    const deg = Math.round(((Math.atan2(ePt.y - sPt.y, ePt.x - sPt.x) * 180) / Math.PI + 360) % 180);
+    const mx = (sPt.x + ePt.x) / 2;
+    const my = (sPt.y + ePt.y) / 2 - 16;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx.beginPath();
+    ctx.roundRect(mx - 42, my - 10, 84, 20, 10);
+    ctx.fill();
+    ctx.fillStyle = "#fde68a";
+    ctx.font = "600 10.5px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${meta.kelvin} · ${deg}°`, mx, my);
     ctx.restore();
   }
 
@@ -1246,6 +1626,53 @@ function draw() {
     drawCanvasArrow(af.x, af.y, at.x, at.y, col.hex, bIdx >= 0 ? `${bIdx + 1}→` : "");
   }
 
+  // Topmost split-compare divider, handle & pills
+  if (splitActive) {
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = "rgba(0,0,0,0.6)";
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.moveTo(splitX, state.offsetY);
+    ctx.lineTo(splitX, state.offsetY + drawH);
+    ctx.stroke();
+
+    const handleY = state.offsetY + drawH / 2;
+    ctx.beginPath();
+    ctx.arc(splitX, handleY, 15, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "700 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("◀▶", splitX, handleY + 0.5);
+
+    const drawSplitTag = (text, tx, ty) => {
+      ctx.font = "600 11px system-ui, sans-serif";
+      const tw = ctx.measureText(text).width + 16;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+      ctx.beginPath();
+      ctx.roundRect(tx, ty, tw, 22, 11);
+      ctx.fill();
+      ctx.fillStyle = "#f8fafc";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, tx + 8, ty + 11.5);
+    };
+    drawSplitTag("底图 BEFORE", state.offsetX + 10, state.offsetY + 10);
+    const afterLabel = "当前 AFTER";
+    ctx.font = "600 11px system-ui, sans-serif";
+    const aw = ctx.measureText(afterLabel).width + 16;
+    drawSplitTag(afterLabel, state.offsetX + drawW - aw - 10, state.offsetY + 10);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -1278,7 +1705,9 @@ function finalizePolygon() {
 }
 
 function renderBoxList(focusUid = null) {
-  boxCountEl.textContent = `${state.boxes.length}`;
+  const editTotal = state.boxes.filter((b) => b.role !== "protect").length;
+  const protTotal = state.boxes.filter((b) => b.role === "protect").length;
+  boxCountEl.textContent = protTotal > 0 ? `${editTotal}改/${protTotal}保` : `${state.boxes.length}`;
   btnUndo.disabled = state.boxes.length === 0;
   btnClear.disabled = state.boxes.length === 0;
 
@@ -1291,10 +1720,10 @@ function renderBoxList(focusUid = null) {
         ? "可不画框直接整图拆层，或在画布上方选择框选/多边形标出重点物件。"
         : state.taskMode === "edit" && aspectSt.isChanged
         ? `已设置扩图目标画幅 ${aspectSt.selected}，可直接点击下方按钮纯扩图，或先标注局部区域一起修改！`
-        : "点击画布正上方工具栏（框选 / 多边形 / 画笔 / 魔棒 / 箭头）开始标注";
+        : "点击画布正上方工具栏（框选 / 保护区 / 矢量光带 / 多边形 / 画笔 / 魔棒）开始标注";
     boxList.innerHTML = `
       <div class="empty-boxes">
-        <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : aspectSt.isChanged && state.taskMode === "edit" ? `AI 智能扩图（${aspectSt.origLabel} → ${aspectSt.selected}）` : "在左侧图片上标注修改区域"}</div>
+        <div class="empty-boxes-title">${state.taskMode === "segment" ? "直接生成全图材质通道图" : aspectSt.isChanged && state.taskMode === "edit" ? `AI 智能扩图（${aspectSt.origLabel} → ${aspectSt.selected}）` : "在左侧图片上标注修改或保护区域"}</div>
         <div class="empty-boxes-sub">${emptyHint}</div>
       </div>
     `;
@@ -1302,15 +1731,79 @@ function renderBoxList(focusUid = null) {
   }
 
   boxList.innerHTML = "";
-  state.boxes.forEach((b, idx) => {
-    const col = getBoxColor(idx);
+  let editSeq = 0;
+  let protSeq = 0;
+  state.boxes.forEach((b) => {
+    const isProtect = b.role === "protect";
     const isSel = b.uid === state.selectedUid;
     const shape = b.shape || "rect";
     const pw = Math.round((b.x2 - b.x1) * state.origWidth);
     const ph = Math.round((b.y2 - b.y1) * state.origHeight);
+
+    if (isProtect) {
+      protSeq += 1;
+      const card = document.createElement("div");
+      card.className = `box-card protect-card${isSel ? " selected" : ""}`;
+      card.dataset.uid = String(b.uid);
+      card.style.setProperty("--box-color", "#2563eb");
+
+      const header = document.createElement("div");
+      header.className = "box-card-header";
+      header.innerHTML = `
+        <span class="box-num" style="background:#2563eb">P${protSeq}</span>
+        <span class="box-title">保护区 P${protSeq}</span>
+        <span class="box-shape-badge protect-badge">🛡️ 硬保护</span>
+        <span class="box-meta">${pw}×${ph} px</span>
+        <button type="button" class="icon-btn danger" title="删除此保护区" data-del="${b.uid}">×</button>
+      `;
+      header.addEventListener("click", (e) => {
+        if (e.target.closest("[data-del]")) return;
+        state.selectedUid = b.uid;
+        renderBoxList();
+        draw();
+      });
+      header.querySelector("[data-del]").addEventListener("click", () => {
+        deleteBox(b.uid);
+      });
+
+      const ta = document.createElement("textarea");
+      ta.className = "box-input";
+      ta.rows = 1;
+      ta.placeholder = "保护备注（如：锁定前台 LOGO 与导视文字，严禁改动）";
+      ta.value = b.instruction || "";
+      ta.addEventListener("focus", () => {
+        if (state.selectedUid !== b.uid) {
+          state.selectedUid = b.uid;
+          document.querySelectorAll(".box-card").forEach((el) => {
+            el.classList.toggle("selected", el.dataset.uid === String(b.uid));
+          });
+          draw();
+        }
+      });
+      ta.addEventListener("input", () => {
+        b.instruction = ta.value;
+      });
+
+      card.appendChild(header);
+      card.appendChild(ta);
+      boxList.appendChild(card);
+      if (focusUid === b.uid) {
+        requestAnimationFrame(() => {
+          card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          ta.focus();
+        });
+      }
+      return;
+    }
+
+    editSeq += 1;
+    const idx = editSeq - 1;
+    const col = getBoxColor(idx);
     const metaText =
       shape === "wand" && b.wandMeta?.colorHex
         ? `${b.wandMeta.colorHex} · ${pw}×${ph}`
+        : shape === "light_strip" && b.lightMeta
+        ? `${b.lightMeta.kelvin} · ${b.lightMeta.intensity || 100}%`
         : `${pw}×${ph} px`;
 
     const card = document.createElement("div");
@@ -1323,7 +1816,7 @@ function renderBoxList(focusUid = null) {
     header.innerHTML = `
       <span class="box-num" style="background:${col.hex}">${idx + 1}</span>
       <span class="box-title">区域 ${idx + 1}</span>
-      <span class="box-shape-badge">${shape === "pin" ? "引线点选" : SHAPE_LABELS[shape] || "框选"}</span>
+      <span class="box-shape-badge">${SHAPE_LABELS[shape] || "框选"}</span>
       <span class="box-meta">${metaText}</span>
       <button type="button" class="icon-btn danger" title="删除此区域" data-del="${b.uid}">×</button>
     `;
@@ -1421,7 +1914,7 @@ function renderBoxList(focusUid = null) {
     refBtn.addEventListener("click", async () => {
       try {
         const picked = await app.callServerTool({
-          name: "app_pick_image_file",
+          name: "app_pick_file",
           arguments: { initialDir: state.projectDir || "" },
         });
         const p = picked?.structuredContent?.path;
@@ -1667,6 +2160,7 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.boxes = [];
     state.draftPolygon = [];
     state.draftStroke = null;
+    state.draftLightStrip = null;
     state.draftArrow = null;
     state.selectedUid = null;
     state.refImages = [];
@@ -1682,8 +2176,11 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     renderModeUI();
     updateSubToolbar();
     state.comparingBase = false;
+    state.splitCompare = false;
+    state.splitRatio = 0.5;
     state.baseImgEl = null;
     state.baseImagePath = baseImagePath || "";
+    updateSplitAndAlignUI();
     if (!state.projectDir && data.dir) {
       state.projectDir = data.dir;
       dirInput.value = data.dir;
@@ -1972,12 +2469,19 @@ async function exportAndDispatch(copyOnly = false) {
         ? thinkingSelect.value
         : "auto";
 
+    const parsedAiStrength = Number(comfyAiStrengthSelect?.value || state.comfyAiStrength);
+    const validAiStrength =
+      Number.isFinite(parsedAiStrength) && parsedAiStrength >= 0.1 && parsedAiStrength <= 1.0
+        ? parsedAiStrength
+        : undefined;
+
     const buildPayload = (legacyCompat = false) => ({
       imagePath: state.imagePath,
       baseImagePath: state.baseImagePath || undefined,
       idMapPath: state.idMapPath || undefined,
       engineMode: legacyCompat && state.engineMode === "comfy_route_c" ? "banana3" : state.engineMode,
       comfyEditType: !legacyCompat && state.engineMode === "comfy_route_c" ? (comfyEditTypeSelect?.value || state.comfyEditType) : undefined,
+      comfyAiStrength: !legacyCompat && state.engineMode === "comfy_route_c" ? validAiStrength : undefined,
       comfyFast: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyFastCheck?.checked ?? state.comfyFast) : undefined,
       comfyRelight: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyRelightCheck?.checked ?? state.comfyRelight) : undefined,
       taskMode: state.taskMode,
@@ -1993,6 +2497,8 @@ async function exportAndDispatch(copyOnly = false) {
       restoreComposite: state.taskMode === "edit" && !aspectSt.isChanged ? restoreCheck.checked : false,
       boxes: state.boxes.map((b) => {
         const isPin = b.shape === "pin";
+        const isLightStrip = b.shape === "light_strip";
+        const isProtect = b.role === "protect";
         let inst = b.instruction || "";
         if (legacyCompat && b.refImagePath) {
           inst = `${inst}${inst ? "；" : ""}【专属参考图：${b.refImagePath}】`;
@@ -2000,14 +2506,20 @@ async function exportAndDispatch(copyOnly = false) {
         if (legacyCompat && isPin) {
           inst = `【引线点选整片材质/软装】${inst}`;
         }
+        if (legacyCompat && isProtect) {
+          inst = `【蓝色硬保护区·严禁改动】${inst}`;
+        }
         return {
           x1: b.x1,
           y1: b.y1,
           x2: b.x2,
           y2: b.y2,
-          shape: legacyCompat && isPin ? "rect" : b.shape || "rect",
+          role: !legacyCompat ? b.role || "edit" : undefined,
+          shape: legacyCompat && (isPin || isLightStrip) ? "rect" : b.shape || "rect",
           points: b.shape === "polygon" ? b.points : undefined,
           strokes: b.shape === "brush" ? b.strokes : undefined,
+          line: !legacyCompat && isLightStrip ? b.line : undefined,
+          lightMeta: !legacyCompat && isLightStrip ? b.lightMeta : undefined,
           maskDataUrl: b.shape === "wand" ? b.maskDataUrl : undefined,
           wandMeta: b.shape === "wand" ? b.wandMeta : undefined,
           pinLeader: !legacyCompat && isPin ? b.pinLeader : undefined,
@@ -2226,6 +2738,19 @@ canvas.addEventListener("pointerdown", (e) => {
 
   if (e.button !== 0) return;
 
+  // Check A/B split slider drag first
+  if (state.splitCompare && state.baseImgEl) {
+    const rect = canvasWrap.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const drawW = state.imgEl.naturalWidth * state.scale;
+    const splitX = state.offsetX + drawW * state.splitRatio;
+    if (Math.abs(px - splitX) <= 18) {
+      state.dragMode = "split";
+      canvasWrap.style.cursor = "ew-resize";
+      return;
+    }
+  }
+
   const pt = clientToNorm(e.clientX, e.clientY);
   const nx = clamp01(pt.x);
   const ny = clamp01(pt.y);
@@ -2295,9 +2820,27 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
 
-  if (state.tool === "brush" || state.tool === "light") {
+  if (state.tool === "brush") {
     state.dragMode = "brush";
     state.draftStroke = { points: [[nx, ny]], radius: getNormalizedBrushRadius() };
+    draw();
+    return;
+  }
+
+  if (state.tool === "light") {
+    const hit = hitTestBox(e.clientX, e.clientY);
+    if (hit && (hit.mode === "light-endpoint" || hit.mode === "light-move")) {
+      state.selectedUid = hit.box.uid;
+      state.dragMode = hit.mode;
+      state.resizeCorner = hit.corner;
+      state.dragStartImg = pt;
+      state.dragOrigBox = { ...hit.box, line: { ...hit.box.line } };
+      renderBoxList();
+      draw();
+      return;
+    }
+    state.dragMode = "light-create";
+    state.draftLightStrip = { x1: nx, y1: ny, x2: nx, y2: ny };
     draw();
     return;
   }
@@ -2322,15 +2865,15 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
 
-  // Default "box" tool
+  // Default "box" or "protect" tool
   const hit = hitTestBox(e.clientX, e.clientY);
   if (hit) {
     state.selectedUid = hit.box.uid;
-    if (hit.mode === "move" || hit.mode === "resize") {
+    if (hit.mode === "move" || hit.mode === "resize" || hit.mode === "light-endpoint" || hit.mode === "light-move") {
       state.dragMode = hit.mode;
       state.resizeCorner = hit.corner;
       state.dragStartImg = pt;
-      state.dragOrigBox = { ...hit.box };
+      state.dragOrigBox = { ...hit.box, line: hit.box.line ? { ...hit.box.line } : undefined };
     }
     renderBoxList();
     draw();
@@ -2346,6 +2889,16 @@ canvas.addEventListener("pointermove", (e) => {
   if (!state.imgEl) return;
 
   if (!state.dragMode) {
+    if (state.splitCompare && state.baseImgEl) {
+      const rect = canvasWrap.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const drawW = state.imgEl.naturalWidth * state.scale;
+      const splitX = state.offsetX + drawW * state.splitRatio;
+      if (Math.abs(px - splitX) <= 18) {
+        canvasWrap.style.cursor = "ew-resize";
+        return;
+      }
+    }
     if (state.tool === "polygon" && state.draftPolygon.length > 0) {
       const pt = clientToNorm(e.clientX, e.clientY);
       state.cursorNorm = { x: clamp01(pt.x), y: clamp01(pt.y) };
@@ -2356,11 +2909,13 @@ canvas.addEventListener("pointermove", (e) => {
       canvasWrap.style.cursor = "grab";
     } else if (state.tool === "wand" || state.tool === "eyedropper") {
       canvasWrap.style.cursor = "cell";
-    } else if (state.tool === "box") {
+    } else if (state.tool === "box" || state.tool === "protect" || state.tool === "light") {
       const hit = hitTestBox(e.clientX, e.clientY);
       if (hit?.mode === "resize") {
         canvasWrap.style.cursor = hit.corner === "tl" || hit.corner === "br" ? "nwse-resize" : "nesw-resize";
-      } else if (hit?.mode === "move") {
+      } else if (hit?.mode === "light-endpoint") {
+        canvasWrap.style.cursor = "grab";
+      } else if (hit?.mode === "move" || hit?.mode === "light-move") {
         canvasWrap.style.cursor = "move";
       } else {
         canvasWrap.style.cursor = "crosshair";
@@ -2368,6 +2923,13 @@ canvas.addEventListener("pointermove", (e) => {
     } else {
       canvasWrap.style.cursor = "crosshair";
     }
+    return;
+  }
+
+  if (state.dragMode === "split") {
+    const pt = clientToNorm(e.clientX, e.clientY);
+    state.splitRatio = Math.max(0.03, Math.min(0.97, pt.x));
+    draw();
     return;
   }
 
@@ -2381,6 +2943,52 @@ canvas.addEventListener("pointermove", (e) => {
   const pt = clientToNorm(e.clientX, e.clientY);
   const nx = clamp01(pt.x);
   const ny = clamp01(pt.y);
+
+  if (state.dragMode === "light-create" && state.draftLightStrip) {
+    const snapped = snapLineEndpoint(state.draftLightStrip.x1, state.draftLightStrip.y1, nx, ny, e.shiftKey);
+    state.draftLightStrip.x2 = snapped.x;
+    state.draftLightStrip.y2 = snapped.y;
+    draw();
+    return;
+  }
+
+  if (state.dragMode === "light-endpoint" && state.dragOrigBox?.line) {
+    const b = state.boxes.find((x) => x.uid === state.selectedUid);
+    if (!b || !b.line) return;
+    if (state.resizeCorner === "start") {
+      const snapped = snapLineEndpoint(b.line.x2, b.line.y2, nx, ny, e.shiftKey);
+      b.line.x1 = snapped.x;
+      b.line.y1 = snapped.y;
+    } else {
+      const snapped = snapLineEndpoint(b.line.x1, b.line.y1, nx, ny, e.shiftKey);
+      b.line.x2 = snapped.x;
+      b.line.y2 = snapped.y;
+    }
+    Object.assign(b, computeRegionBbox(b));
+    draw();
+    return;
+  }
+
+  if (state.dragMode === "light-move" && state.dragOrigBox?.line) {
+    const b = state.boxes.find((x) => x.uid === state.selectedUid);
+    if (!b || !b.line) return;
+    const dx = pt.x - state.dragStartImg.x;
+    const dy = pt.y - state.dragStartImg.y;
+    const ol = state.dragOrigBox.line;
+    const minX = Math.min(ol.x1, ol.x2);
+    const maxX = Math.max(ol.x1, ol.x2);
+    const minY = Math.min(ol.y1, ol.y2);
+    const maxY = Math.max(ol.y1, ol.y2);
+    const cdx = Math.max(-minX, Math.min(1 - maxX, dx));
+    const cdy = Math.max(-minY, Math.min(1 - maxY, dy));
+    b.line.x1 = ol.x1 + cdx;
+    b.line.y1 = ol.y1 + cdy;
+    b.line.x2 = ol.x2 + cdx;
+    b.line.y2 = ol.y2 + cdy;
+    Object.assign(b, computeRegionBbox(b));
+    draw();
+    return;
+  }
 
   if (state.dragMode === "brush" && state.draftStroke) {
     const pts = state.draftStroke.points;
@@ -2448,11 +3056,64 @@ canvas.addEventListener("pointerup", (e) => {
     state.draftBox = null;
     if (x2 - x1 > 0.01 && y2 - y1 > 0.01) {
       const uid = state.nextUid++;
-      state.boxes.push({ uid, shape: "rect", x1, y1, x2, y2, hexColor: "", arrow: null, tag: "", instruction: "" });
+      const isProtect = state.tool === "protect";
+      state.boxes.push({
+        uid,
+        role: isProtect ? "protect" : "edit",
+        shape: "rect",
+        x1,
+        y1,
+        x2,
+        y2,
+        hexColor: "",
+        arrow: null,
+        tag: isProtect ? "硬保护锁定" : "",
+        instruction: isProtect ? "锁定此区域（LOGO/文字/核心构件），严禁任何重绘、变形或模糊" : "",
+      });
       state.selectedUid = uid;
       renderBoxList(uid);
       renderLexiconHeader();
       maybeAutoRecommendThinking();
+      if (isProtect) {
+        showToast("已添加蓝色硬保护区（导出自动生成 1:1 保护蒙版直通 --protect-mask）", "success", 2200);
+      }
+    }
+  } else if (state.dragMode === "light-create" && state.draftLightStrip) {
+    const seg = state.draftLightStrip;
+    state.draftLightStrip = null;
+    if (Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) > 0.015) {
+      const meta = getCurrentLightMeta();
+      const spec = buildLightStripSpec(meta);
+      const line = { x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2 };
+      const bbox = computeRegionBbox({ shape: "light_strip", line, lightMeta: meta });
+      const uid = state.nextUid++;
+      state.boxes.push({
+        uid,
+        role: "edit",
+        shape: "light_strip",
+        ...bbox,
+        line,
+        lightMeta: meta,
+        hexColor: spec.hexColor,
+        arrow: null,
+        tag: spec.tag,
+        instruction: spec.instruction,
+      });
+      state.selectedUid = uid;
+      renderBoxList(uid);
+      renderLexiconHeader();
+      maybeAutoRecommendThinking();
+      if (state.engineMode === "comfy_route_c") {
+        state.comfyRelight = true;
+        if (comfyRelightCheck) comfyRelightCheck.checked = true;
+        if ((comfyEditTypeSelect?.value || state.comfyEditType) === "auto") {
+          state.comfyEditType = "lighting";
+          if (comfyEditTypeSelect) comfyEditTypeSelect.value = "lighting";
+        }
+      }
+      showToast("已生成矢量锚点灯带（选中可拖拽黄色端点微调，支持「✓ 同步全部」）", "success", 2200);
+    } else {
+      showToast("请按住拖拽拉出一段灯带路径（按住 Shift 自动吸附 0°/45°/90°）", "info", 2000);
     }
   } else if (state.dragMode === "brush" && state.draftStroke) {
     const stroke = state.draftStroke;
@@ -2468,53 +3129,21 @@ canvas.addEventListener("pointerup", (e) => {
     } else {
       const bbox = computeRegionBbox({ shape: "brush", strokes: [stroke] });
       const uid = state.nextUid++;
-      const isLightStrip = state.tool === "light";
-      let autoTag = "";
-      let autoHex = "";
-      let autoInst = "";
-      if (isLightStrip) {
-        const [kelvin, hex, label] = (lightTempSelect?.value || "3000K|#ffe1a8|3000K 暖白").split("|");
-        const dir = lightDirSelect?.value || "双侧漫射";
-        const power = lightPowerSelect?.value || "适中洗墙光";
-        if (kelvin === "OFF") {
-          autoTag = "熄灭灯带";
-          autoHex = hex || "#64748b";
-          autoInst = "精准关闭并熄灭绘制路径处的灯带/灯具，恢复自然无发光的暗槽阴影深度与真实墙顶材质肌理，最终成图必须彻底移除绘制指引线";
-        } else if (kelvin === "KEEP") {
-          autoTag = "仅亮已有灯";
-          autoHex = hex || "#fcd34d";
-          autoInst = `仅点亮绘制路径处原图已有的灯槽/灯具（${power}，物理自然衰减），严禁在未标注处新增任何额外灯具，最终成图彻底移除指引线`;
-        } else {
-          autoTag = `光带 ${kelvin}`;
-          autoHex = hex || "#ffe1a8";
-          autoInst = `沿绘制路径新增 ${label} 暗藏线性 LED 灯带（${dir}，${power}，物理光影自然衰减，最终成图必须彻底移除绘制的指引线）`;
-        }
-      }
       state.boxes.push({
         uid,
+        role: "edit",
         shape: "brush",
         ...bbox,
         strokes: [stroke],
-        hexColor: autoHex,
+        hexColor: "",
         arrow: null,
-        tag: autoTag,
-        instruction: autoInst,
+        tag: "",
+        instruction: "",
       });
       state.selectedUid = uid;
       renderBoxList(uid);
       renderLexiconHeader();
       maybeAutoRecommendThinking();
-      if (isLightStrip) {
-        if (state.engineMode === "comfy_route_c") {
-          state.comfyRelight = true;
-          if (comfyRelightCheck) comfyRelightCheck.checked = true;
-          if ((comfyEditTypeSelect?.value || state.comfyEditType) === "auto") {
-            state.comfyEditType = "lighting";
-            if (comfyEditTypeSelect) comfyEditTypeSelect.value = "lighting";
-          }
-        }
-        showToast("已生成手绘光带路径与打光指令", "success", 2000);
-      }
     }
   } else if (state.dragMode === "arrow" && state.draftArrow) {
     const da = state.draftArrow;
@@ -2526,7 +3155,7 @@ canvas.addEventListener("pointerup", (e) => {
       maybeAutoRecommendThinking();
       showToast("已绑定移动指引箭头", "success", 1600);
     }
-  } else if (state.dragMode === "move" || state.dragMode === "resize") {
+  } else if (state.dragMode === "move" || state.dragMode === "resize" || state.dragMode === "light-endpoint" || state.dragMode === "light-move") {
     renderBoxList();
   }
 
@@ -2579,6 +3208,9 @@ window.addEventListener("keydown", (e) => {
     state.brushRadiusPx = Math.max(8, Math.min(80, state.brushRadiusPx + delta));
     if (brushSizeRange) brushSizeRange.value = String(state.brushRadiusPx);
     if (brushSizeVal) brushSizeVal.textContent = `${state.brushRadiusPx}px`;
+  } else if ((e.key === "g" || e.key === "G") && !inInput && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    setTool(state.tool === "protect" ? "box" : "protect");
   } else if ((e.key === "Delete" || e.key === "Backspace") && !inInput && state.selectedUid != null) {
     e.preventDefault();
     deleteBox(state.selectedUid);
@@ -2596,12 +3228,24 @@ window.addEventListener("keyup", (e) => {
 
 // Toolbar & sub-toolbar wiring
 btnBoxTool.addEventListener("click", () => setTool("box"));
+btnProtectTool?.addEventListener("click", () => setTool("protect"));
 btnPinTool?.addEventListener("click", () => setTool("pin"));
 btnPolyTool?.addEventListener("click", () => setTool("polygon"));
 btnBrushTool?.addEventListener("click", () => setTool("brush"));
 btnLightTool?.addEventListener("click", () => setTool("light"));
+lightIntensityRange?.addEventListener("input", () => {
+  state.lightIntensity = Number(lightIntensityRange.value) || 100;
+  if (lightIntensityVal) lightIntensityVal.textContent = `${state.lightIntensity}%`;
+});
 lightWidthRange?.addEventListener("input", () => {
-  state.brushSizePx = Number(lightWidthRange.value) || 16;
+  state.lightWidthPx = Number(lightWidthRange.value) || 18;
+});
+btnLightSyncAll?.addEventListener("click", () => syncAllLightStrips());
+btnSplitCompare?.addEventListener("click", () => toggleSplitCompare());
+btnAlignGrid?.addEventListener("click", () => {
+  state.alignGrid = !state.alignGrid;
+  updateSplitAndAlignUI();
+  draw();
 });
 const COMMERCIAL_MATERIALS = [
   { name: "胡桃木饰面", en: "natural walnut wood veneer with fine vertical grain and shadow-gap joints" },
@@ -3039,6 +3683,11 @@ if (comfyEditTypeSelect) {
     }
   });
 }
+if (comfyAiStrengthSelect) {
+  comfyAiStrengthSelect.addEventListener("change", () => {
+    state.comfyAiStrength = comfyAiStrengthSelect.value || "";
+  });
+}
 if (comfyFastCheck) {
   comfyFastCheck.addEventListener("change", () => {
     state.comfyFast = Boolean(comfyFastCheck.checked);
@@ -3095,7 +3744,7 @@ if (guardSwitchBar) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "2.4.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.6.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;

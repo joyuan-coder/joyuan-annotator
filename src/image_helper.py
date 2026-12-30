@@ -450,6 +450,46 @@ def _draw_arrow_marker(
     draw_ov.text((mid_x, mid_y), lbl, fill=(255, 255, 255, 255), font=font)
 
 
+def _parse_hex_rgb(hex_str: str, fallback: tuple[int, int, int] = (255, 225, 168)) -> tuple[int, int, int]:
+    s = (hex_str or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return fallback
+
+
+def _draw_dashed_rect(
+    draw_ov: ImageDraw.ImageDraw,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    color: tuple[int, int, int, int],
+    width: int = 3,
+    dash: int = 12,
+    gap: int = 8,
+) -> None:
+    edges = [((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)), ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))]
+    step = max(4, dash + gap)
+    for (ax, ay), (bx, by) in edges:
+        length = math.hypot(bx - ax, by - ay)
+        if length < 1:
+            continue
+        ux = (bx - ax) / length
+        uy = (by - ay) / length
+        pos = 0.0
+        while pos < length:
+            end = min(length, pos + dash)
+            draw_ov.line(
+                [(ax + ux * pos, ay + uy * pos), (ax + ux * end, ay + uy * end)],
+                fill=color,
+                width=width,
+            )
+            pos += step
+
+
 def cmd_export(req: dict) -> dict:
     img_path = normalize_path(req.get("imagePath", ""))
     if not img_path.is_file():
@@ -472,6 +512,15 @@ def cmd_export(req: dict) -> dict:
     comfy_edit_type = (req.get("comfyEditType") or "auto").strip().lower()
     if comfy_edit_type not in ("auto", "object", "material", "lighting"):
         comfy_edit_type = "auto"
+    raw_ai_strength = req.get("comfyAiStrength")
+    comfy_ai_strength: float | None = None
+    if raw_ai_strength is not None and str(raw_ai_strength).strip() != "":
+        try:
+            v_str = float(raw_ai_strength)
+            if 0.1 <= v_str <= 1.0:
+                comfy_ai_strength = round(v_str, 2)
+        except (TypeError, ValueError):
+            comfy_ai_strength = None
     comfy_fast = bool(req.get("comfyFast", True))
     comfy_relight = bool(req.get("comfyRelight", False))
 
@@ -600,6 +649,8 @@ def cmd_export(req: dict) -> dict:
     draw_ov = ImageDraw.Draw(overlay)
     full_mask = Image.new("L", (orig_w, orig_h), 0)
     draw_mask = ImageDraw.Draw(full_mask)
+    protect_mask = Image.new("L", (orig_w, orig_h), 0)
+    draw_protect = ImageDraw.Draw(protect_mask)
 
     stroke_w = max(3, int(round(min(rw, rh) * 0.0042)))
     badge_r = max(16, int(round(min(rw, rh) * 0.022)))
@@ -607,19 +658,29 @@ def cmd_export(req: dict) -> dict:
     small_font = load_font(max(14, int(round(badge_r * 0.9))))
 
     exported_boxes: list[dict] = []
+    exported_edits: list[dict] = []
+    exported_protects: list[dict] = []
     has_irregular_mask = False
     arrow_count = 0
     hex_count = 0
+    edit_idx = 0
+    prot_idx = 0
 
-    for idx, b in enumerate(boxes, start=1):
+    for b in boxes:
+        role = (b.get("role") or "edit").strip().lower()
+        if role not in ("edit", "protect"):
+            role = "edit"
+
         shape = (b.get("shape") or "rect").strip().lower()
-        if shape not in ("rect", "polygon", "brush", "wand", "pin"):
+        if shape not in ("rect", "polygon", "brush", "wand", "pin", "light_strip"):
             shape = "rect"
 
         points_raw = b.get("points") or []
         strokes_raw = b.get("strokes") or []
         mask_data_url = b.get("maskDataUrl") or ""
         wand_meta = b.get("wandMeta") if isinstance(b.get("wandMeta"), dict) else {}
+        line_raw = b.get("line") if isinstance(b.get("line"), dict) else None
+        light_meta = b.get("lightMeta") if isinstance(b.get("lightMeta"), dict) else {}
 
         nx1 = float(b.get("x1", 0.0))
         ny1 = float(b.get("y1", 0.0))
@@ -627,7 +688,19 @@ def cmd_export(req: dict) -> dict:
         ny2 = float(b.get("y2", 0.0))
 
         norm_points: list[list[float]] = []
-        if shape == "polygon" and isinstance(points_raw, list) and len(points_raw) >= 3:
+        norm_line: dict | None = None
+        if shape == "light_strip" and line_raw and all(k in line_raw for k in ("x1", "y1", "x2", "y2")):
+            lx1 = max(0.0, min(1.0, float(line_raw["x1"])))
+            ly1 = max(0.0, min(1.0, float(line_raw["y1"])))
+            lx2 = max(0.0, min(1.0, float(line_raw["x2"])))
+            ly2 = max(0.0, min(1.0, float(line_raw["y2"])))
+            norm_line = {"x1": lx1, "y1": ly1, "x2": lx2, "y2": ly2}
+            pad_n = max(0.012, float(light_meta.get("widthPx") or 18) / 1000.0)
+            nx1 = max(0.0, min(lx1, lx2) - pad_n)
+            ny1 = max(0.0, min(ly1, ly2) - pad_n)
+            nx2 = min(1.0, max(lx1, lx2) + pad_n)
+            ny2 = min(1.0, max(ly1, ly2) + pad_n)
+        elif shape == "polygon" and isinstance(points_raw, list) and len(points_raw) >= 3:
             for pt in points_raw:
                 if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                     norm_points.append([max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1])))])
@@ -671,11 +744,97 @@ def cmd_export(req: dict) -> dict:
         rx2 = int(round(nx2 * rw))
         ry2 = int(round(ny2 * rh))
 
+        if role == "protect":
+            prot_idx += 1
+            prot_rgb = (37, 99, 235)
+            orig_poly_str = ""
+            if shape == "polygon" and len(norm_points) >= 3:
+                r_pts = [(p[0] * rw, p[1] * rh) for p in norm_points]
+                o_pts = [(p[0] * orig_w, p[1] * orig_h) for p in norm_points]
+                orig_poly_str = ";".join(f"{int(round(px))},{int(round(py))}" for px, py in o_pts)
+                draw_ov.polygon(r_pts, fill=(prot_rgb[0], prot_rgb[1], prot_rgb[2], 46), outline=(prot_rgb[0], prot_rgb[1], prot_rgb[2], 245))
+                draw_protect.polygon(o_pts, fill=255)
+                anchor_rx, anchor_ry = int(round(r_pts[0][0])), int(round(r_pts[0][1]))
+            else:
+                shape = "rect"
+                draw_ov.rectangle([rx1, ry1, rx2, ry2], fill=(prot_rgb[0], prot_rgb[1], prot_rgb[2], 46))
+                _draw_dashed_rect(draw_ov, rx1, ry1, rx2, ry2, (prot_rgb[0], prot_rgb[1], prot_rgb[2], 250), width=max(3, stroke_w))
+                draw_protect.rectangle([ox1, oy1, ox2, oy2], fill=255)
+                anchor_rx, anchor_ry = rx1, ry1
+
+            cx = min(rw - badge_r - 2, max(badge_r + 2, anchor_rx + badge_r))
+            cy = min(rh - badge_r - 2, max(badge_r + 2, anchor_ry + badge_r))
+            draw_ov.ellipse(
+                [cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r],
+                fill=(prot_rgb[0], prot_rgb[1], prot_rgb[2], 250),
+                outline=(255, 255, 255, 255),
+                width=max(2, stroke_w // 2),
+            )
+            p_lbl = f"P{prot_idx}"
+            tb = draw_ov.textbbox((0, 0), p_lbl, font=small_font)
+            draw_ov.text(
+                (cx - (tb[2] - tb[0]) / 2 - tb[0], cy - (tb[3] - tb[1]) / 2 - tb[1]),
+                p_lbl,
+                fill=(255, 255, 255, 255),
+                font=small_font,
+            )
+            lock_x = min(rw - 48, cx + badge_r + 4)
+            lock_y = max(4, cy - 10)
+            draw_ov.rounded_rectangle([lock_x, lock_y, lock_x + 44, lock_y + 20], radius=5, fill=(30, 58, 138, 225))
+            draw_ov.text((lock_x + 6, lock_y + 2), "LOCK", fill=(255, 255, 255, 255), font=small_font)
+
+            rec_p = {
+                "id": p_lbl,
+                "role": "protect",
+                "shape": shape,
+                "tag": (b.get("tag") or "硬保护锁定").strip(),
+                "instruction": (b.get("instruction") or "绝对锁定此区域，严禁任何改动或模糊").strip(),
+                "norm": [round(nx1, 4), round(ny1, 4), round(nx2, 4), round(ny2, 4)],
+                "orig_rect": f"{ox1},{oy1},{ox2},{oy2}",
+                "orig_polygon": orig_poly_str,
+                "orig_px": {"x1": ox1, "y1": oy1, "x2": ox2, "y2": oy2, "w": ox2 - ox1, "h": oy2 - oy1},
+            }
+            exported_protects.append(rec_p)
+            exported_boxes.append(rec_p)
+            continue
+
+        edit_idx += 1
+        idx = edit_idx
         rgb = BOX_COLORS[(idx - 1) % len(BOX_COLORS)]
         anchor_rx, anchor_ry = rx1, ry1
         orig_poly_str = ""
+        exported_line = None
 
-        if shape == "pin":
+        if shape == "light_strip" and norm_line is not None:
+            has_irregular_mask = True
+            rlx1 = norm_line["x1"] * rw
+            rly1 = norm_line["y1"] * rh
+            rlx2 = norm_line["x2"] * rw
+            rly2 = norm_line["y2"] * rh
+            olx1 = int(round(norm_line["x1"] * orig_w))
+            oly1 = int(round(norm_line["y1"] * orig_h))
+            olx2 = int(round(norm_line["x2"] * orig_w))
+            oly2 = int(round(norm_line["y2"] * orig_h))
+            exported_line = {
+                "norm": [round(norm_line["x1"], 4), round(norm_line["y1"], 4), round(norm_line["x2"], 4), round(norm_line["y2"], 4)],
+                "orig": [olx1, oly1, olx2, oly2],
+            }
+            l_rgb = _parse_hex_rgb(str(light_meta.get("colorHex") or b.get("hexColor") or "#FFE1A8"))
+            w_px = float(light_meta.get("widthPx") or 18)
+            glow_w = max(12, int(round(w_px * rw / 620.0)))
+            core_w = max(4, int(round(stroke_w * 1.15)))
+            draw_ov.line([(rlx1, rly1), (rlx2, rly2)], fill=(l_rgb[0], l_rgb[1], l_rgb[2], 95), width=glow_w)
+            draw_ov.line([(rlx1, rly1), (rlx2, rly2)], fill=(l_rgb[0], l_rgb[1], l_rgb[2], 248), width=core_w)
+            ar_end = max(6, stroke_w + 2)
+            for ex, ey in ((rlx1, rly1), (rlx2, rly2)):
+                draw_ov.ellipse([ex - ar_end, ey - ar_end, ex + ar_end, ey + ar_end], fill=(251, 191, 36, 255), outline=(255, 255, 255, 255), width=2)
+            mask_w = max(14, int(round(w_px * orig_w / 760.0)))
+            draw_mask.line([(olx1, oly1), (olx2, oly2)], fill=255, width=mask_w)
+            mr_cap = max(6, mask_w // 2)
+            draw_mask.ellipse([olx1 - mr_cap, oly1 - mr_cap, olx1 + mr_cap, oly1 + mr_cap], fill=255)
+            draw_mask.ellipse([olx2 - mr_cap, oly2 - mr_cap, olx2 + mr_cap, oly2 + mr_cap], fill=255)
+            anchor_rx, anchor_ry = int(round(rlx1)), int(round(rly1))
+        elif shape == "pin":
             tx = int(round(((nx1 + nx2) / 2.0) * rw))
             ty = int(round(((ny1 + ny2) / 2.0) * rh))
             pl = b.get("pinLeader") if isinstance(b.get("pinLeader"), dict) else None
@@ -774,22 +933,31 @@ def cmd_export(req: dict) -> dict:
         else:
             hex_count += 1
 
-        exported_boxes.append(
-            {
-                "id": idx,
-                "shape": shape,
-                "tag": (b.get("tag") or "").strip(),
-                "instruction": (b.get("instruction") or "").strip(),
-                "hex_color": hex_color,
-                "ref_image_path": (b.get("refImagePath") or "").strip(),
-                "arrow": exported_arrow,
-                "wand_meta": wand_meta if shape == "wand" else None,
-                "norm": [round(nx1, 4), round(ny1, 4), round(nx2, 4), round(ny2, 4)],
-                "orig_rect": f"{ox1},{oy1},{ox2},{oy2}",
-                "orig_polygon": orig_poly_str,
-                "orig_px": {"x1": ox1, "y1": oy1, "x2": ox2, "y2": oy2, "w": ox2 - ox1, "h": oy2 - oy1},
-            }
-        )
+        rec_e = {
+            "id": idx,
+            "role": "edit",
+            "shape": shape,
+            "tag": (b.get("tag") or "").strip(),
+            "instruction": (b.get("instruction") or "").strip(),
+            "hex_color": hex_color,
+            "ref_image_path": (b.get("refImagePath") or "").strip(),
+            "arrow": exported_arrow,
+            "line": exported_line,
+            "light_meta": light_meta if shape == "light_strip" else None,
+            "wand_meta": wand_meta if shape == "wand" else None,
+            "norm": [round(nx1, 4), round(ny1, 4), round(nx2, 4), round(ny2, 4)],
+            "orig_rect": f"{ox1},{oy1},{ox2},{oy2}",
+            "orig_polygon": orig_poly_str,
+            "orig_px": {"x1": ox1, "y1": oy1, "x2": ox2, "y2": oy2, "w": ox2 - ox1, "h": oy2 - oy1},
+        }
+        exported_edits.append(rec_e)
+        exported_boxes.append(rec_e)
+
+    if task_mode == "edit" and not exported_edits and not global_note and not aspect_changed:
+        return {"ok": False, "error": "请至少标注一个修改区域、切换新的目标画幅比例，或填写整图修改说明（仅标保护区无法确定修改目标）。"}
+
+    if exported_protects:
+        full_mask = ImageChops.subtract(full_mask, protect_mask)
 
     merged = Image.alpha_composite(canvas, overlay).convert("RGB")
 
@@ -805,12 +973,18 @@ def cmd_export(req: dict) -> dict:
     ann_png = ann_dir / f"{stem}_annotated_{ts}.png"
     ann_json = ann_dir / f"{stem}_annotations_{ts}.json"
     mask_png = ann_dir / f"{stem}_mask_{ts}.png"
+    protect_mask_png = ann_dir / f"{stem}_protect_mask_{ts}.png"
 
     mask_saved_path = ""
+    protect_mask_saved_path = ""
     if task_mode != "segment" and exported_boxes:
         merged.save(ann_png, format="PNG", optimize=True)
-        full_mask.save(mask_png, format="PNG", optimize=True)
-        mask_saved_path = str(mask_png.resolve())
+        if exported_edits:
+            full_mask.save(mask_png, format="PNG", optimize=True)
+            mask_saved_path = str(mask_png.resolve())
+        if exported_protects:
+            protect_mask.save(protect_mask_png, format="PNG", optimize=True)
+            protect_mask_saved_path = str(protect_mask_png.resolve())
     elif exported_boxes:
         merged.save(ann_png, format="PNG", optimize=True)
 
@@ -818,6 +992,7 @@ def cmd_export(req: dict) -> dict:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "engine_mode": engine_mode,
         "comfy_edit_type": comfy_edit_type,
+        "comfy_ai_strength": comfy_ai_strength,
         "comfy_fast": comfy_fast,
         "comfy_relight": comfy_relight,
         "task_mode": task_mode,
@@ -828,6 +1003,7 @@ def cmd_export(req: dict) -> dict:
         "ref_images": [{"path": str(item["path"].resolve()), "role": item["role"]} for item in ref_items],
         "annotated_image": str(ann_png.resolve()) if exported_boxes else "",
         "mask_image": mask_saved_path,
+        "protect_mask_image": protect_mask_saved_path,
         "has_irregular_mask": has_irregular_mask,
         "orig_size": {"width": orig_w, "height": orig_h},
         "orig_aspect_ratio": orig_aspect,
@@ -843,6 +1019,8 @@ def cmd_export(req: dict) -> dict:
         "recipe_hint": recipe_hint,
         "global_note": global_note,
         "boxes": exported_boxes,
+        "edit_boxes": exported_edits,
+        "protect_boxes": exported_protects,
     }
     ann_json.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -859,16 +1037,17 @@ def cmd_export(req: dict) -> dict:
     if engine_mode == "comfy_route_c" and task_mode == "edit" and not aspect_changed:
         if effective_edit_type == "auto":
             light_keywords = ("光带", "灯带", "打光", "调光", "色温", "熄灭灯带", "仅亮已有灯", "暖光", "冷光", "lighting", "relight")
+            has_light_strip = any(eb.get("shape") == "light_strip" for eb in exported_edits)
             joined_box_text = " ".join(
-                f"{eb.get('tag', '')} {eb.get('instruction', '')}" for eb in exported_boxes
+                f"{eb.get('tag', '')} {eb.get('instruction', '')}" for eb in exported_edits
             )
             all_text = f"{recipe_hint} {global_note} {joined_box_text}".lower()
-            if comfy_relight or any(kw in all_text for kw in light_keywords):
+            if comfy_relight or has_light_strip or any(kw in all_text for kw in light_keywords):
                 effective_edit_type = "lighting"
             elif (
-                any("材质" in (eb.get("tag") or "") for eb in exported_boxes)
+                any("材质" in (eb.get("tag") or "") for eb in exported_edits)
                 or any(item.get("role") == "material" for item in ref_items)
-                or any(eb.get("ref_image_path") or eb.get("hex_color") for eb in exported_boxes)
+                or any(eb.get("ref_image_path") or eb.get("hex_color") for eb in exported_edits)
             ):
                 effective_edit_type = "material"
             else:
@@ -986,6 +1165,10 @@ def cmd_export(req: dict) -> dict:
                 f"- **原生黑白精准蒙版（`IMAGE {next_img_idx}`，白色区域=仅允许修改的部分，纯黑色区域=严格锁定严禁改动）**：`{mask_saved_path}`"
             )
             next_img_idx += 1
+        if protect_mask_saved_path:
+            lines.append(
+                f"- **🛡️ 蓝色硬保护蒙版（白色=绝对锁定 0 改动区，LOGO/文字/构件严禁任何重绘或模糊）**：`{protect_mask_saved_path}`"
+            )
         for r_idx, item in enumerate(ref_items, start=1):
             rp = item["path"]
             role = item["role"]
@@ -1005,16 +1188,17 @@ def cmd_export(req: dict) -> dict:
         lines.append(f"- **精确像素坐标文件**：`{ann_json.resolve()}`")
         lines.append("")
 
-        if exported_boxes:
+        if exported_edits:
             shape_cn = {
                 "rect": "矩形框",
                 "polygon": "多边形蒙版",
                 "brush": "画笔蒙版",
                 "wand": "同色魔棒蒙版",
                 "pin": "引线点选",
+                "light_strip": "矢量光带",
             }
             lines.append("### 分区域修改要求（选区外未标注区域请严格保持原结构、透视、材质与灯光不变）")
-            for eb in exported_boxes:
+            for eb in exported_edits:
                 tag_prefix = f"[{eb['tag']}] " if eb["tag"] else ""
                 inst = eb["instruction"] or ("按箭头方向移动位置" if eb["arrow"] else "请按局部真实摄影质感优化")
                 extras: list[str] = []
@@ -1027,6 +1211,19 @@ def cmd_export(req: dict) -> dict:
                     extras.append(f"【本编号专属参考图：`{eb['ref_image_path']}`，仅作用于本编号所指材质面/软装单品，请严格按此参考图替换】")
                 if eb.get("shape") == "pin":
                     extras.append("【引线点选模式：请先自动识别箭头靶心所指的具体部位与原材质/软装，再对该整片连续材质面或整件软装单品做精准替换，成图彻底移除引线与圆标】")
+                if eb.get("shape") == "light_strip":
+                    lm = eb.get("light_meta") or {}
+                    kel = str(lm.get("kelvin") or "").upper()
+                    orig_line = (eb.get("line") or {}).get("orig")
+                    seg_txt = f"起止像素 `({orig_line[0]},{orig_line[1]})→({orig_line[2]},{orig_line[3]})`" if orig_line else ""
+                    if kel != "OFF":
+                        intens = int(lm.get("intensity") or 100)
+                        ldir = lm.get("direction") or "双侧漫射"
+                        extras.append(
+                            f"【矢量光带 · 见光不见灯两阶段解耦：{seg_txt}，{ldir}，亮度 {intens}%；阶段1仅在隐蔽灯槽边缘出光，严禁生成外露灯管/发光条/假灯罩实体；阶段2按物理平方反比自然衰减照亮相邻饰面肌理，成图彻底擦除矢量锚点与指引线】"
+                        )
+                    elif seg_txt:
+                        extras.append(f"【矢量路径熄灯：{seg_txt}，彻底关闭该处灯槽发光并还原自然暗槽阴影】")
                 extra_txt = " ".join(extras)
                 if engine_mode == "standard":
                     opx = eb["orig_px"]
@@ -1036,6 +1233,14 @@ def cmd_export(req: dict) -> dict:
                     if eb["orig_polygon"]:
                         coord_desc += f"，顶点 `--polygon {eb['orig_polygon']}`"
                 lines.append(f"- **区域 {eb['id']}**（{coord_desc}）：{tag_prefix}{inst}" + (f" {extra_txt}" if extra_txt else ""))
+            lines.append("")
+
+        if exported_protects:
+            lines.append("### 🛡️ 硬保护区（红改蓝保 · 严禁任何改动或像素漂移）")
+            for ep in exported_protects:
+                lines.append(
+                    f"- **保护区 {ep['id']}**（蓝色虚线锁定，`--protect-rect {ep['orig_rect']}`）：{ep['instruction']}（0px 严格锁死原图清晰度、文字笔画与原色，绝不重绘）"
+                )
             lines.append("")
 
         if aspect_changed:
@@ -1077,7 +1282,10 @@ def cmd_export(req: dict) -> dict:
                             "geometry_fidelity": "LOCKED_STRICT" if "lock_geometry" in guard_switches else "PRESERVE_INTENT",
                             "existing_lights_only": "existing_lights_only" in guard_switches,
                             "preserve_coarse_texture": "preserve_coarse_texture" in guard_switches,
-                            "edit_region_count": len(exported_boxes),
+                            "edit_region_count": len(exported_edits),
+                            "protect_region_count": len(exported_protects),
+                            "hard_protect_regions": [ep["orig_rect"] for ep in exported_protects],
+                            "protect_mask_image": protect_mask_saved_path,
                             "remove_all_guide_overlays": True,
                         },
                         "layer5_camera_photography": {
@@ -1096,8 +1304,12 @@ def cmd_export(req: dict) -> dict:
             cmd_parts.append(f"--edit-type {effective_edit_type}")
             if mask_saved_path:
                 cmd_parts.append(f'--mask "{mask_saved_path}"')
+            if protect_mask_saved_path:
+                cmd_parts.append(f'--protect-mask "{protect_mask_saved_path}"')
             for item in ref_items:
                 cmd_parts.append(f'--ref "{item["path"].resolve()}"')
+            if comfy_ai_strength is not None:
+                cmd_parts.append(f"--ai-strength {comfy_ai_strength:.2f}")
             if comfy_fast:
                 cmd_parts.append("--fast")
             if effective_relight:
@@ -1131,13 +1343,17 @@ def cmd_export(req: dict) -> dict:
         "ok": True,
         "engineMode": engine_mode,
         "comfyEditType": effective_edit_type if engine_mode == "comfy_route_c" else "",
+        "comfyAiStrength": comfy_ai_strength if engine_mode == "comfy_route_c" else None,
         "comfyFast": comfy_fast if engine_mode == "comfy_route_c" else False,
         "comfyRelight": effective_relight if engine_mode == "comfy_route_c" else False,
         "taskMode": task_mode,
         "annotatedImagePath": str(ann_png.resolve()) if exported_boxes else "",
         "maskImagePath": mask_saved_path,
+        "protectMaskImagePath": protect_mask_saved_path,
         "annotationJsonPath": str(ann_json.resolve()),
         "boxCount": len(exported_boxes),
+        "editCount": len(exported_edits),
+        "protectCount": len(exported_protects),
         "hasIrregularMask": has_irregular_mask,
         "arrowCount": arrow_count,
         "hexCount": hex_count,

@@ -1353,6 +1353,44 @@
       color: #ffffff !important;
       box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
     }
+    .dock-btn.protect-active {
+      background: #2563eb;
+      color: #ffffff !important;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.45);
+    }
+    .tb-btn.split-active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff !important;
+    }
+    .tb-btn.align-active {
+      background: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff !important;
+    }
+    .box-card.protect-card {
+      border-left: 3px solid #2563eb;
+      background: rgba(37, 99, 235, 0.06);
+    }
+    .box-card.protect-card.selected {
+      border-color: #2563eb;
+      background: rgba(37, 99, 235, 0.12);
+    }
+    .box-shape-badge.protect-badge {
+      background: rgba(37, 99, 235, 0.16);
+      color: #2563eb;
+      border: 1px solid rgba(37, 99, 235, 0.35);
+    }
+    [data-theme="dark"] .box-shape-badge.protect-badge {
+      color: #60a5fa;
+      background: rgba(37, 99, 235, 0.24);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .box-shape-badge.protect-badge {
+        color: #60a5fa;
+        background: rgba(37, 99, 235, 0.24);
+      }
+    }
     .guard-switch-bar {
       display: flex;
       flex-wrap: wrap;
@@ -1417,6 +1455,8 @@
           <button id="btnFit" type="button" class="tb-btn" title="适应窗口">适配</button>
         </div>
         <button id="btnCompare" type="button" class="tb-btn" style="display:none" title="按住查看原始高清底图">按住看原图</button>
+        <button id="btnSplitCompare" type="button" class="tb-btn" title="原位左右拉帘 A/B 对比（已有底图直接拉帘，无底图可弹窗挑对比图）">⚖️ 拉帘</button>
+        <button id="btnAlignGrid" type="button" class="tb-btn" title="叠加红色垂直校准线与水平基准线，核验 SU 白模与渲染图 0px 结构对齐">📐 对齐线</button>
         <button id="btnUndo" type="button" class="tb-btn" disabled title="撤销上一个区域">撤销</button>
         <button id="btnClear" type="button" class="tb-btn" disabled title="清空所有区域">清空</button>
       </div>
@@ -1426,9 +1466,13 @@
       <section class="canvas-pane">
         <div id="canvasToolDock" class="canvas-dock">
           <div class="dock-group">
-            <button id="btnBoxTool" type="button" class="dock-btn active" title="框选工具：鼠标拖拽半透明方框">
+            <button id="btnBoxTool" type="button" class="dock-btn active" title="框选工具：鼠标拖拽红色修改框">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/></svg>
               <span>框选</span>
+            </button>
+            <button id="btnProtectTool" type="button" class="dock-btn" title="蓝色硬保护框（快捷键 G）：框选严禁改动的 LOGO/文字/柱体，导出独立 1:1 保护蒙版直通 --protect-mask">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2l5 2v3.6c0 3.1-2.1 5.3-5 6.2-2.9-.9-5-3.1-5-6.2V4.2l5-2z"/></svg>
+              <span>保护区</span>
             </button>
             <button id="btnPinTool" type="button" class="dock-btn" title="点选引线：点击任意墙面/地面材质或软装单品，自动落下引线箭头+数字编号①，右侧可挂专属材质/单品图精准替换">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="11" r="2.2"/><path d="M6.8 9.2L12.5 3.5"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor"/></svg>
@@ -1442,7 +1486,7 @@
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M11.5 2.5l2 2-6.8 6.8-2.8.8.8-2.8z"/><path d="M2.5 13.5c1.2 0 2-.8 2-1.8"/></svg>
               <span>画笔</span>
             </button>
-            <button id="btnLightTool" type="button" class="dock-btn" title="手绘光带：沿吊顶灯槽/展柜绘制暗藏线性光带路径并自动生成打光指令">
+            <button id="btnLightTool" type="button" class="dock-btn" title="矢量光带：拖拽起止端点拉出直线暗藏灯带（按住 Shift 吸附 0°/45°/90°，选中可拖端点微调）">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5L13.5 3.5"/><path d="M5 3.5v2M11 10.5v2M3.5 5h2M10 12h2"/></svg>
               <span>光带</span>
             </button>
@@ -1484,6 +1528,9 @@
               <span id="brushSizeVal" class="sub-hint">26px</span>
               <span class="sub-hint">· 按住 Shift 可续涂同一选区</span>
             </div>
+            <div id="subProtect" class="sub-group">
+              <span class="sub-hint">🛡️ 蓝色硬保护区（红改蓝保）：拖拽框选 LOGO/文字/不可动建筑构件，导出 1:1 保护蒙版绝对锁定 0 改动</span>
+            </div>
             <div id="subLight" class="sub-group">
               <span class="sub-hint">色温</span>
               <select id="lightTempSelect" class="select-input" style="padding:2px 5px;font-size:11px">
@@ -1498,15 +1545,16 @@
                 <option value="双侧漫射" selected>双侧</option>
                 <option value="向左侧洗墙">左侧</option>
                 <option value="向右侧洗墙">右侧</option>
+                <option value="向上洗顶">洗顶</option>
+                <option value="向下洗墙">下洗</option>
               </select>
               <span class="sub-hint">亮度</span>
-              <select id="lightPowerSelect" class="select-input" style="padding:2px 5px;font-size:11px">
-                <option value="柔和氛围光">柔和</option>
-                <option value="适中洗墙光" selected>适中</option>
-                <option value="明亮重点光">明亮</option>
-              </select>
+              <input id="lightIntensityRange" type="range" min="40" max="180" step="10" value="100" style="width:56px" title="光带输出亮度百分比（40%柔和–180%强重点）" />
+              <span id="lightIntensityVal" class="sub-hint">100%</span>
               <span class="sub-hint">粗细</span>
-              <input id="lightWidthRange" type="range" min="8" max="48" value="16" style="width:62px" />
+              <input id="lightWidthRange" type="range" min="8" max="48" value="18" style="width:52px" />
+              <button id="btnLightSyncAll" type="button" class="tb-btn active" style="padding:2px 7px;font-size:11px" title="一键把当前色温、扩散、亮度与粗细同步到画布上的全部光带">✓ 同步全部</button>
+              <span class="sub-hint">· 拖端点可微调 · Shift 吸附</span>
             </div>
             <div id="subWand" class="sub-group">
               <span class="sub-hint">容差</span>
@@ -1665,13 +1713,20 @@
           </div>
           <div id="refChipRow" class="ref-chip-row"></div>
           <div id="comfyOptRow" class="comfy-opt-row" title="路线 C 本地/局域网 ComfyUI 专属局改参数">
-            <select id="comfyEditType" class="select-input" style="flex:1;min-width:96px;padding:2px 5px;font-size:11px">
+            <select id="comfyEditType" class="select-input" style="flex:1;min-width:86px;padding:2px 5px;font-size:11px">
               <option value="auto" selected>自动识别局改类型</option>
               <option value="material">精准换材质</option>
               <option value="lighting">Relight 调灯光</option>
               <option value="object">局部改图 / 增删</option>
             </select>
-            <label class="inline-chk" title="挂载 Turbo 8步加速 LoRA，试稿提速约 2.5 倍"><input id="comfyFastCheck" type="checkbox" checked />⚡8步加速</label>
+            <select id="comfyAiStrength" class="select-input" style="width:84px;padding:2px 4px;font-size:11px" title="AI 介入度（映射路线 C --ai-strength / denoise）">
+              <option value="" selected>介入:默认</option>
+              <option value="0.35">0.35 轻润色</option>
+              <option value="0.65">0.65 均衡</option>
+              <option value="0.85">0.85 强重绘</option>
+              <option value="1.0">1.0 全重绘</option>
+            </select>
+            <label class="inline-chk" title="挂载 Turbo 8步加速 LoRA，试稿提速约 2.5 倍"><input id="comfyFastCheck" type="checkbox" checked />⚡8步</label>
             <label class="inline-chk" title="挂载 Relighting 灯光微调 LoRA（光带/色温/暗藏灯带重打光）"><input id="comfyRelightCheck" type="checkbox" />💡Relight</label>
           </div>
           <div id="guardSwitchBar" class="guard-switch-bar" title="一键注入建筑防跑偏硬约束（同时同步至领航舱状态）">

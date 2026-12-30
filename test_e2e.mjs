@@ -158,6 +158,11 @@ try {
   assert.ok(c0?.text?.includes('id="aspectRatio"'), "app.html missing v2.2 aspectRatio select");
   assert.ok(c0?.text?.includes('id="guardSwitchBar"'), "app.html missing v2.4 guardSwitchBar");
   assert.ok(c0?.text?.includes("熄灭灯带"), "app.html missing v2.4 light-strip OFF option");
+  assert.ok(c0?.text?.includes('id="btnProtectTool"'), "app.html missing v2.6 btnProtectTool");
+  assert.ok(c0?.text?.includes('id="btnSplitCompare"'), "app.html missing v2.6 btnSplitCompare");
+  assert.ok(c0?.text?.includes('id="btnAlignGrid"'), "app.html missing v2.6 btnAlignGrid");
+  assert.ok(c0?.text?.includes('id="btnLightSyncAll"'), "app.html missing v2.6 btnLightSyncAll");
+  assert.ok(c0?.text?.includes('id="comfyAiStrength"'), "app.html missing v2.6 comfyAiStrength");
   assert.ok(c0?.text?.includes("btnModeComfyC"), "app.html missing Route C btnModeComfyC");
   assert.ok(c0?.text?.includes("comfyOptRow"), "app.html missing Route C comfyOptRow");
   assert.ok(c0?.text?.includes("comfyFastCheck"), "app.html missing Route C comfyFastCheck");
@@ -550,6 +555,84 @@ try {
   assert.equal(edC2.comfyEditType, "lighting", "expected auto-detected lighting edit type");
   assert.ok(edC2.message.includes("--relight"), "expected --relight flag for lighting edit");
   console.log("7j. ROUTE C COMFYUI MATERIAL + AUTO RELIGHT EXPORT OK");
+
+  // 7k. V2.6 Blue hard protect box + Vector anchor light_strip + ai-strength + protect subtraction + Cockpit v1.1 sync
+  const expV26 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "comfy_route_c",
+      comfyEditType: "auto",
+      comfyAiStrength: 0.65,
+      comfyFast: true,
+      taskMode: "edit",
+      guardSwitches: ["lock_geometry", "json_guard"],
+      boxes: [
+        {
+          x1: 0.15,
+          y1: 0.25,
+          x2: 0.75,
+          y2: 0.35,
+          role: "edit",
+          shape: "light_strip",
+          line: { x1: 0.18, y1: 0.3, x2: 0.72, y2: 0.3 },
+          lightMeta: {
+            kelvin: "3000K",
+            colorHex: "#FFE1A8",
+            label: "3000K 暖白",
+            direction: "向下洗墙",
+            intensity: 120,
+            widthPx: 20,
+          },
+          tag: "光带 3000K · 120%",
+          instruction: "沿起止锚点隐蔽灯槽新增 3000K 暖白洗墙暗藏灯带（向下洗墙，亮度 120%）",
+        },
+        {
+          x1: 0.4,
+          y1: 0.2,
+          x2: 0.55,
+          y2: 0.4,
+          role: "protect",
+          shape: "rect",
+          tag: "硬保护锁定",
+          instruction: "锁定主墙 LOGO 与字体区域，严禁重绘",
+        },
+      ],
+    },
+  });
+  const ed26 = expV26.result?.structuredContent;
+  assert.equal(ed26?.ok, true, `v2.6 protect+light_strip export failed: ${JSON.stringify(ed26)}`);
+  assert.equal(ed26.editCount, 1, "expected editCount 1");
+  assert.equal(ed26.protectCount, 1, "expected protectCount 1");
+  assert.equal(ed26.comfyEditType, "lighting", "expected light_strip auto-detected as lighting");
+  assert.equal(ed26.comfyAiStrength, 0.65, "expected comfyAiStrength 0.65");
+  assert.ok(ed26.maskImagePath && fs.existsSync(ed26.maskImagePath), "missing edit mask PNG");
+  assert.ok(ed26.protectMaskImagePath && fs.existsSync(ed26.protectMaskImagePath), "missing protect mask PNG");
+  assert.ok(ed26.message.includes("--protect-mask"), "missing --protect-mask in Route C command");
+  assert.ok(ed26.message.includes("--ai-strength 0.65"), "missing --ai-strength 0.65 in Route C command");
+  assert.ok(ed26.message.includes("--relight"), "missing --relight in Route C command");
+  assert.ok(ed26.message.includes("硬保护区"), "missing protect section in prompt");
+  assert.ok(ed26.message.includes("见光不见灯"), "missing two-stage illumination guidance");
+
+  // Verify protect mask dimensions/mode and that protect area was subtracted from edit mask
+  const checkMasks = spawnSync(
+    pyCmd,
+    [
+      "-c",
+      "from PIL import Image; import sys; em = Image.open(sys.argv[1]); pm = Image.open(sys.argv[2]); assert pm.mode == 'L' and pm.size == (800, 600), f'bad pm {pm.mode} {pm.size}'; p_ext = pm.getextrema(); assert p_ext == (0, 255), f'bad pm extrema {p_ext}'; assert em.getpixel((360, 180)) == 0, 'protect pixel should be subtracted from edit mask'; assert em.getpixel((200, 180)) == 255, 'non-protected light strip pixel should be white'; print('MASKS_VERIFIED')",
+      ed26.maskImagePath,
+      ed26.protectMaskImagePath,
+    ],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.equal(checkMasks.status, 0, `mask pixel verification failed: ${checkMasks.stderr || checkMasks.stdout}`);
+  assert.ok(checkMasks.stdout.includes("MASKS_VERIFIED"));
+
+  const cockpitState26 = JSON.parse(fs.readFileSync(cockpitStatePath, "utf8"));
+  assert.equal(cockpitState26.modules?.annotator?.protectCount, 1, "cockpit_state missing protectCount");
+  assert.equal(cockpitState26.modules?.annotator?.protectMaskImagePath, ed26.protectMaskImagePath, "cockpit_state missing protectMaskImagePath");
+  assert.equal(cockpitState26.modules?.annotator?.comfyAiStrength, 0.65, "cockpit_state missing comfyAiStrength");
+  console.log("7k. V2.6 PROTECT BOX + VECTOR LIGHT STRIP + AI-STRENGTH + MASK SUBTRACT + COCKPIT SYNC OK");
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });

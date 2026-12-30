@@ -1024,9 +1024,13 @@ function syncAnnotatorToCockpitState(params, res) {
       imagePath: params.imagePath,
       annotatedImagePath: res.annotatedImagePath || "",
       maskImagePath: res.maskImagePath || "",
+      protectMaskImagePath: res.protectMaskImagePath || "",
       annotationJsonPath: res.annotationJsonPath || "",
       refImages: Array.isArray(params.refImages) ? params.refImages : [],
       boxCount: res.boxCount ?? (params.boxes?.length || 0),
+      editCount: res.editCount ?? (res.boxCount ?? 0),
+      protectCount: res.protectCount ?? 0,
+      comfyAiStrength: typeof params.comfyAiStrength === "number" ? params.comfyAiStrength : null,
     };
     fs.writeFileSync(stateFile, JSON.stringify(stateObj, null, 2), "utf8");
   } catch {
@@ -1047,6 +1051,7 @@ server.registerTool(
       idMapPath: z.string().optional(),
       engineMode: z.enum(["banana3", "comfy_route_c", "standard"]).optional(),
       comfyEditType: z.enum(["auto", "object", "material", "lighting"]).optional(),
+      comfyAiStrength: z.number().min(0.1).max(1.0).optional(),
       comfyFast: z.boolean().optional(),
       comfyRelight: z.boolean().optional(),
       taskMode: z.enum(["edit", "cutout", "split", "segment"]).optional(),
@@ -1077,7 +1082,28 @@ server.registerTool(
           y1: z.number(),
           x2: z.number(),
           y2: z.number(),
-          shape: z.enum(["rect", "polygon", "brush", "wand", "pin"]).optional(),
+          role: z.enum(["edit", "protect"]).optional(),
+          shape: z.enum(["rect", "polygon", "brush", "wand", "pin", "light_strip"]).optional(),
+          line: z
+            .object({
+              x1: z.number(),
+              y1: z.number(),
+              x2: z.number(),
+              y2: z.number(),
+            })
+            .nullable()
+            .optional(),
+          lightMeta: z
+            .object({
+              kelvin: z.string().optional(),
+              colorHex: z.string().optional(),
+              label: z.string().optional(),
+              direction: z.string().optional(),
+              intensity: z.number().optional(),
+              widthPx: z.number().optional(),
+            })
+            .nullable()
+            .optional(),
           points: z.array(z.array(z.number()).length(2)).optional(),
           strokes: z
             .array(

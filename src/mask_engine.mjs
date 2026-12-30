@@ -209,6 +209,19 @@ export function maskToBinaryDataUrl(mask, width, height) {
 export function computeRegionBbox(region) {
   if (!region) return { x1: 0, y1: 0, x2: 0, y2: 0 };
   const shape = region.shape || "rect";
+  if (shape === "light_strip" && region.line) {
+    const pad = Math.max(0.012, Number(region.lightMeta?.widthPx || 18) / 1000);
+    const x1 = Math.min(Number(region.line.x1 ?? 0), Number(region.line.x2 ?? 0)) - pad;
+    const y1 = Math.min(Number(region.line.y1 ?? 0), Number(region.line.y2 ?? 0)) - pad;
+    const x2 = Math.max(Number(region.line.x1 ?? 0), Number(region.line.x2 ?? 0)) + pad;
+    const y2 = Math.max(Number(region.line.y1 ?? 0), Number(region.line.y2 ?? 0)) + pad;
+    return {
+      x1: Math.max(0, Math.min(1, x1)),
+      y1: Math.max(0, Math.min(1, y1)),
+      x2: Math.max(0, Math.min(1, x2)),
+      y2: Math.max(0, Math.min(1, y2)),
+    };
+  }
   if (shape === "polygon" && Array.isArray(region.points) && region.points.length) {
     let x1 = 1;
     let y1 = 1;
@@ -290,6 +303,10 @@ function distToSegmentSq(px, py, ax, ay, bx, by) {
 
 export function hitTestRegion(region, nx, ny) {
   const shape = region.shape || "rect";
+  if (shape === "light_strip" && region.line) {
+    const r = Math.max(0.018, Number(region.lightMeta?.widthPx || 18) / 900);
+    return distToSegmentSq(nx, ny, region.line.x1, region.line.y1, region.line.x2, region.line.y2) <= r * r;
+  }
   if (shape === "polygon") {
     return pointInPolygon(nx, ny, region.points || []);
   }
