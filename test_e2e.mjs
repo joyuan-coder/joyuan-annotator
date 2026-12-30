@@ -163,6 +163,11 @@ try {
   assert.ok(c0?.text?.includes('id="btnAlignGrid"'), "app.html missing v2.6 btnAlignGrid");
   assert.ok(c0?.text?.includes('id="btnLightSyncAll"'), "app.html missing v2.6 btnLightSyncAll");
   assert.ok(c0?.text?.includes('id="comfyAiStrength"'), "app.html missing v2.6 comfyAiStrength");
+  assert.ok(c0?.text?.includes('id="btnLightGizmo"'), "app.html missing v2.7 btnLightGizmo");
+  assert.ok(c0?.text?.includes('id="lightGizmoPanel"'), "app.html missing v2.7 lightGizmoPanel");
+  assert.ok(c0?.text?.includes('id="lightGizmoSvg"'), "app.html missing v2.7 lightGizmoSvg");
+  assert.ok(c0?.text?.includes('id="btnHistorySnap"'), "app.html missing v2.7 btnHistorySnap");
+  assert.ok(c0?.text?.includes('id="historyPopover"'), "app.html missing v2.7 historyPopover");
   assert.ok(c0?.text?.includes("btnModeComfyC"), "app.html missing Route C btnModeComfyC");
   assert.ok(c0?.text?.includes("comfyOptRow"), "app.html missing Route C comfyOptRow");
   assert.ok(c0?.text?.includes("comfyFastCheck"), "app.html missing Route C comfyFastCheck");
@@ -633,6 +638,53 @@ try {
   assert.equal(cockpitState26.modules?.annotator?.protectMaskImagePath, ed26.protectMaskImagePath, "cockpit_state missing protectMaskImagePath");
   assert.equal(cockpitState26.modules?.annotator?.comfyAiStrength, 0.65, "cockpit_state missing comfyAiStrength");
   console.log("7k. V2.6 PROTECT BOX + VECTOR LIGHT STRIP + AI-STRENGTH + MASK SUBTRACT + COCKPIT SYNC OK");
+
+  // 7l. V2.7 3D Light Gizmo relighting (zero boxes allowed) + History snapshots auto-discovery
+  const expV27 = await rpc("tools/call", {
+    name: "app_export_annotations",
+    arguments: {
+      imagePath: testImg,
+      engineMode: "comfy_route_c",
+      comfyEditType: "auto",
+      comfyFast: true,
+      taskMode: "edit",
+      guardSwitches: ["lock_geometry", "json_guard"],
+      lightGizmo: {
+        enabled: true,
+        azimuth: -45,
+        elevation: 38,
+        tempK: 3000,
+        intensity: 95,
+        style: "morning_left",
+      },
+      boxes: [],
+    },
+  });
+  const ed27 = expV27.result?.structuredContent;
+  assert.equal(ed27?.ok, true, `v2.7 3D light gizmo export failed: ${JSON.stringify(ed27)}`);
+  assert.equal(ed27.comfyEditType, "lighting", "expected lightGizmo to trigger lighting mode");
+  assert.equal(ed27.comfyRelight, true, "expected lightGizmo to enable --relight");
+  assert.equal(ed27.lightGizmo?.azimuth, -45);
+  assert.ok(ed27.message.includes("3D Light Gizmo"), "missing 3D Light Gizmo section");
+  assert.ok(ed27.message.includes("-45°"), "missing azimuth in prompt");
+  assert.ok(ed27.message.includes("--relight"), "missing --relight flag");
+
+  const cockpitState27 = JSON.parse(fs.readFileSync(cockpitStatePath, "utf8"));
+  assert.equal(cockpitState27.modules?.annotator?.lightGizmo?.azimuth, -45, "cockpit_state missing lightGizmo");
+
+  // Reload image and verify historySnapshots auto-discovery returns recent annotations (including v2.6 protect/light_strip & v2.7 gizmo)
+  const reloadRes = await rpc("tools/call", {
+    name: "app_load_image",
+    arguments: { imagePath: testImg, maxEdge: 800 },
+  });
+  const reloadData = reloadRes.result?.structuredContent;
+  assert.equal(reloadData?.ok, true);
+  assert.ok(Array.isArray(reloadData.historySnapshots) && reloadData.historySnapshots.length >= 2, "expected >=2 discovered historySnapshots");
+  const hasGizmoSnap = reloadData.historySnapshots.some((s) => s.snapshot?.lightGizmo?.azimuth === -45);
+  const hasProtectSnap = reloadData.historySnapshots.some((s) => s.protectCount === 1 && s.snapshot?.boxes?.some((b) => b.shape === "light_strip"));
+  assert.ok(hasGizmoSnap, "historySnapshots missing v2.7 gizmo snapshot");
+  assert.ok(hasProtectSnap, "historySnapshots missing v2.6 protect + light_strip snapshot");
+  console.log("7l. V2.7 3D LIGHT GIZMO + HISTORY SNAPSHOTS AUTO-DISCOVERY OK:", { count: reloadData.historySnapshots.length });
 } finally {
   proc.kill();
   fs.rmSync(tmpDir, { recursive: true, force: true });

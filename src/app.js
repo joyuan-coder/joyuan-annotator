@@ -117,6 +117,16 @@ const state = {
   brushRadiusPx: 26,
   lightIntensity: 100,
   lightWidthPx: 18,
+  lightGizmo: {
+    enabled: false,
+    azimuth: -45,
+    elevation: 38,
+    tempK: 3000,
+    intensity: 90,
+    style: "morning_left",
+  },
+  diskHistorySnapshots: [],
+  draftSnapshots: [],
   draftStroke: null,
   wandTolerance: 24,
   wandContiguous: true,
@@ -181,6 +191,19 @@ const lightIntensityRange = $("lightIntensityRange");
 const lightIntensityVal = $("lightIntensityVal");
 const lightWidthRange = $("lightWidthRange");
 const btnLightSyncAll = $("btnLightSyncAll");
+const btnSubLightGizmo = $("btnSubLightGizmo");
+const btnLightGizmo = $("btnLightGizmo");
+const lightGizmoPanel = $("lightGizmoPanel");
+const lightGizmoEnable = $("lightGizmoEnable");
+const lightGizmoReadout = $("lightGizmoReadout");
+const btnLightGizmoReset = $("btnLightGizmoReset");
+const lightGizmoSvg = $("lightGizmoSvg");
+const gizmoAzRange = $("gizmoAzRange");
+const gizmoElRange = $("gizmoElRange");
+const gizmoIntRange = $("gizmoIntRange");
+const gizmoTempRow = $("gizmoTempRow");
+const gizmoPresetRow = $("gizmoPresetRow");
+const lightGizmoPreview = $("lightGizmoPreview");
 const btnMatQuick = $("btnMatQuick");
 const matQuickPanel = $("matQuickPanel");
 const matToneSelect = $("matToneSelect");
@@ -233,6 +256,11 @@ const btnCheckUpdateNow = $("btnCheckUpdateNow");
 const btnCompare = $("btnCompare");
 const btnSplitCompare = $("btnSplitCompare");
 const btnAlignGrid = $("btnAlignGrid");
+const btnHistorySnap = $("btnHistorySnap");
+const historyPopover = $("historyPopover");
+const btnCloseHistory = $("btnCloseHistory");
+const btnSaveDraftSnap = $("btnSaveDraftSnap");
+const historyList = $("historyList");
 const btnUndo = $("btnUndo");
 const btnClear = $("btnClear");
 const btnSend = $("btnSend");
@@ -658,6 +686,279 @@ async function toggleSplitCompare() {
   updateSplitAndAlignUI();
   draw();
   showToast("已开启原位左右拉帘对比，拖动中间白色手柄即可核验前后变化（配合「📐 对齐线」可硬检 0px 结构对齐）", "success", 3200);
+}
+
+const LIGHT_GIZMO_PRESETS = {
+  morning_left: { label: "左前45°晨光", azimuth: -45, elevation: 35, tempK: 4000, intensity: 95 },
+  top_noon: { label: "顶斜射午光", azimuth: 15, elevation: 68, tempK: 5600, intensity: 100 },
+  golden_low: { label: "低角夕阳", azimuth: 62, elevation: 14, tempK: 2700, intensity: 110 },
+  soft_north: { label: "北向柔漫射", azimuth: -15, elevation: 42, tempK: 4000, intensity: 70 },
+  rim_back: { label: "侧逆轮廓光", azimuth: 135, elevation: 28, tempK: 3000, intensity: 105 },
+};
+
+function buildLightGizmoPrompts(lg) {
+  const az = Math.round(lg.azimuth || 0);
+  const el = Math.round(lg.elevation || 0);
+  const tk = Math.round(lg.tempK || 3000);
+  const inten = Math.round(lg.intensity || 90);
+  const dirZh = Math.abs(az) > 110 ? "背侧逆光轮廓" : az > 25 ? "右侧主光" : az < -25 ? "左侧主光" : "正面主光";
+  const dirEn = Math.abs(az) > 110 ? "back-side rim lighting" : az > 25 ? "from the right" : az < -25 ? "from the left" : "frontal";
+  const shadowEn =
+    Math.abs(az) > 110
+      ? "creating subtle forward rim highlights and soft foreground shadows"
+      : az > 25
+      ? "casting soft natural shadows toward the left"
+      : az < -25
+      ? "casting soft natural shadows toward the right"
+      : "casting balanced rearward contact shadows";
+  const elZh = el >= 45 ? "高位俯照" : el <= 16 ? "低位掠射长影" : "中位自然斜照";
+  const elEn = el >= 45 ? "high overhead angle" : el <= 16 ? "low raking grazing angle" : "medium diagonal architectural angle";
+  return {
+    promptZh: `${dirZh}（方位角 ${az}° · ${elZh} ${el}°），主光色温 ${tk}K，光强 ${inten}%`,
+    promptEn: `Primary architectural key light entering ${dirEn} (azimuth ${az} deg) at a ${elEn} (elevation ${el} deg), ${tk}K color temperature, ${inten}% intensity, ${shadowEn} with physically believable inverse-square light falloff.`,
+  };
+}
+
+function getTempColorHex(tempK) {
+  if (tempK <= 2800) return "#f59e0b";
+  if (tempK <= 3400) return "#fbbf24";
+  if (tempK <= 4600) return "#fef3c7";
+  return "#93c5fd";
+}
+
+function renderLightGizmo() {
+  const lg = state.lightGizmo;
+  if (lightGizmoEnable) lightGizmoEnable.checked = Boolean(lg.enabled);
+  if (gizmoAzRange) gizmoAzRange.value = String(lg.azimuth);
+  if (gizmoElRange) gizmoElRange.value = String(lg.elevation);
+  if (gizmoIntRange) gizmoIntRange.value = String(lg.intensity);
+  if (lightGizmoReadout) {
+    lightGizmoReadout.textContent = `方位 ${lg.azimuth}° · 仰角 ${lg.elevation}° · ${lg.intensity}%`;
+  }
+  if (btnLightGizmo) {
+    const open = Boolean(lightGizmoPanel?.classList.contains("open"));
+    btnLightGizmo.classList.toggle("gizmo-on", Boolean(lg.enabled));
+    btnLightGizmo.textContent = lg.enabled
+      ? (open ? "☀️ 光源● ▴" : "☀️ 光源● ▾")
+      : (open ? "☀️ 光源 ▴" : "☀️ 光源 ▾");
+  }
+  if (gizmoTempRow) {
+    gizmoTempRow.querySelectorAll("[data-temp]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.temp) === Number(lg.tempK));
+    });
+  }
+  if (gizmoPresetRow) {
+    gizmoPresetRow.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.classList.toggle("active", lg.enabled && btn.dataset.preset === lg.style);
+    });
+  }
+  if (lightGizmoPreview) {
+    if (lg.enabled) {
+      const p = buildLightGizmoPrompts(lg);
+      lightGizmoPreview.textContent = `已启用：${p.promptZh}`;
+    } else {
+      lightGizmoPreview.textContent = "未启用：拖动球面光点或点预设，即可精确指定主光入射方向与阴影落向。";
+    }
+  }
+  if (lightGizmoSvg) {
+    const cx = 70;
+    const cy = 60;
+    const r = 42;
+    const yaw = (lg.azimuth * Math.PI) / 180;
+    const pitch = (lg.elevation * Math.PI) / 180;
+    const px = Math.cos(pitch) * Math.sin(yaw) * (r - 4);
+    const py = -Math.sin(pitch) * (r - 4);
+    const pz = Math.cos(pitch) * Math.cos(yaw) * (r - 4);
+    const hx = cx + px;
+    const hy = cy + py;
+    const perpX = -py * 0.28;
+    const perpY = px * 0.28;
+    const col = lg.enabled ? getTempColorHex(lg.tempK) : "#94a3b8";
+    const coneOpacity = lg.enabled ? (pz >= 0 ? 0.34 : 0.16) : 0.12;
+    lightGizmoSvg.innerHTML = `
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="rgba(148,163,184,0.08)" stroke="rgba(148,163,184,0.45)" stroke-width="1.2"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${r}" ry="${(r * 0.34).toFixed(1)}" fill="none" stroke="rgba(148,163,184,0.32)" stroke-width="1" stroke-dasharray="3 3"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${(r * 0.42).toFixed(1)}" ry="${r}" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="1"/>
+      <rect x="${cx - 9}" y="${cy - 7}" width="18" height="14" rx="2" fill="rgba(148,163,184,0.22)" stroke="rgba(148,163,184,0.65)" stroke-width="1"/>
+      <polygon points="${hx.toFixed(1)},${hy.toFixed(1)} ${(cx + perpX).toFixed(1)},${(cy + perpY).toFixed(1)} ${(cx - perpX).toFixed(1)},${(cy - perpY).toFixed(1)}" fill="${col}" fill-opacity="${coneOpacity}"/>
+      <line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${cx}" y2="${cy}" stroke="${col}" stroke-width="1.4" stroke-dasharray="${pz >= 0 ? "none" : "3 3"}"/>
+      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="7.5" fill="${col}" stroke="#ffffff" stroke-width="2"/>
+    `;
+  }
+}
+
+function enableLightGizmoAndLinkRouteC() {
+  state.lightGizmo.enabled = true;
+  if (state.engineMode === "comfy_route_c") {
+    state.comfyRelight = true;
+    if (comfyRelightCheck) comfyRelightCheck.checked = true;
+    if ((comfyEditTypeSelect?.value || state.comfyEditType) === "auto") {
+      state.comfyEditType = "lighting";
+      if (comfyEditTypeSelect) comfyEditTypeSelect.value = "lighting";
+    }
+  }
+  renderLightGizmo();
+  updateSendButtonLabel();
+}
+
+function buildCompactSnapshotPayload() {
+  return {
+    boxes: state.boxes.map((b) => ({
+      role: b.role === "protect" ? "protect" : "edit",
+      shape: b.shape || "rect",
+      x1: b.x1,
+      y1: b.y1,
+      x2: b.x2,
+      y2: b.y2,
+      points: b.shape === "polygon" && Array.isArray(b.points) ? b.points.map((p) => [...p]) : undefined,
+      strokes: b.shape === "brush" && Array.isArray(b.strokes) ? JSON.parse(JSON.stringify(b.strokes)) : undefined,
+      line: b.shape === "light_strip" && b.line ? { ...b.line } : undefined,
+      lightMeta: b.shape === "light_strip" && b.lightMeta ? { ...b.lightMeta } : undefined,
+      pinLeader: b.shape === "pin" && b.pinLeader ? { ...b.pinLeader } : undefined,
+      arrow: b.arrow ? { ...b.arrow } : null,
+      hexColor: b.hexColor || "",
+      refImagePath: b.refImagePath || "",
+      tag: b.tag || "",
+      instruction: b.instruction || "",
+    })),
+    globalNote: globalNoteInput?.value?.trim() || "",
+    guardSwitches: [...state.guardSwitches],
+    lightGizmo: { ...state.lightGizmo },
+    aspectRatio: state.aspectRatio,
+    sizeTier: sizeTierSelect?.value || "1K",
+  };
+}
+
+function updateHistoryBadge() {
+  if (!btnHistorySnap) return;
+  const total = state.draftSnapshots.length + state.diskHistorySnapshots.length;
+  btnHistorySnap.textContent = total > 0 ? `🕘 快照(${total})` : "🕘 快照";
+}
+
+function saveCurrentDraftSnapshot(customLabel = "") {
+  const hasContent = state.boxes.length > 0 || state.lightGizmo.enabled || Boolean(globalNoteInput?.value?.trim());
+  if (!hasContent) {
+    if (!customLabel) showToast("当前画布暂无标注或主光源参数可保存", "info", 2000);
+    return;
+  }
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  const editCount = state.boxes.filter((b) => b.role !== "protect").length;
+  const protectCount = state.boxes.filter((b) => b.role === "protect").length;
+  const firstTxt = state.boxes.find((b) => b.role !== "protect")?.tag || state.boxes.find((b) => b.role !== "protect")?.instruction || "";
+  state.draftSnapshots.unshift({
+    id: `draft_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+    label: customLabel || `草稿快照 ${hh}:${mm}:${ss}`,
+    createdAt: `${hh}:${mm}:${ss}`,
+    editCount,
+    protectCount,
+    summary: firstTxt.slice(0, 30) || (state.lightGizmo.enabled ? `3D主光源 ${state.lightGizmo.azimuth}°/${state.lightGizmo.elevation}°` : globalNoteInput?.value?.trim()?.slice(0, 30) || "标注草稿"),
+    snapshot: buildCompactSnapshotPayload(),
+  });
+  if (state.draftSnapshots.length > 10) state.draftSnapshots.length = 10;
+  updateHistoryBadge();
+  if (historyPopover?.classList.contains("open")) renderHistoryPopover();
+  if (!customLabel) showToast("已保存当前标注草稿快照，随时可一键切回", "success", 2000);
+}
+
+function applySnapshotToCanvas(snap, label = "历史快照") {
+  if (!snap || typeof snap !== "object") return;
+  const rawBoxes = Array.isArray(snap.boxes) ? snap.boxes : [];
+  state.boxes = rawBoxes.map((b) => {
+    const uid = state.nextUid++;
+    const restored = {
+      uid,
+      role: b.role === "protect" ? "protect" : "edit",
+      shape: b.shape || "rect",
+      x1: clamp01(Number(b.x1 ?? 0.1)),
+      y1: clamp01(Number(b.y1 ?? 0.1)),
+      x2: clamp01(Number(b.x2 ?? 0.3)),
+      y2: clamp01(Number(b.y2 ?? 0.3)),
+      points: Array.isArray(b.points) ? b.points.map((p) => [clamp01(p[0]), clamp01(p[1])]) : undefined,
+      strokes: Array.isArray(b.strokes) ? JSON.parse(JSON.stringify(b.strokes)) : undefined,
+      line: b.line ? { x1: clamp01(b.line.x1), y1: clamp01(b.line.y1), x2: clamp01(b.line.x2), y2: clamp01(b.line.y2) } : undefined,
+      lightMeta: b.lightMeta ? { ...b.lightMeta } : undefined,
+      pinLeader: b.pinLeader ? { ...b.pinLeader } : undefined,
+      arrow: b.arrow ? { ...b.arrow } : null,
+      hexColor: b.hexColor || "",
+      refImagePath: b.refImagePath || "",
+      tag: b.tag || "",
+      instruction: b.instruction || "",
+    };
+    if (restored.shape === "light_strip" && restored.line) {
+      Object.assign(restored, computeRegionBbox(restored));
+    }
+    return restored;
+  });
+  state.selectedUid = state.boxes.length ? state.boxes[state.boxes.length - 1].uid : null;
+  if (globalNoteInput && typeof snap.globalNote === "string") {
+    globalNoteInput.value = snap.globalNote;
+  }
+  if (Array.isArray(snap.guardSwitches) && snap.guardSwitches.length) {
+    state.guardSwitches = [...snap.guardSwitches];
+    renderGuardSwitchBar();
+  }
+  if (snap.lightGizmo && typeof snap.lightGizmo === "object") {
+    state.lightGizmo = {
+      enabled: Boolean(snap.lightGizmo.enabled),
+      azimuth: Number(snap.lightGizmo.azimuth ?? -45),
+      elevation: Number(snap.lightGizmo.elevation ?? 38),
+      tempK: Number(snap.lightGizmo.tempK ?? 3000),
+      intensity: Number(snap.lightGizmo.intensity ?? 90),
+      style: String(snap.lightGizmo.style || "custom"),
+    };
+    renderLightGizmo();
+  } else {
+    state.lightGizmo.enabled = false;
+    renderLightGizmo();
+  }
+  renderBoxList();
+  renderLexiconHeader();
+  updateSendButtonLabel();
+  draw();
+  if (historyPopover) historyPopover.classList.remove("open");
+  showToast(`已恢复「${label}」（${state.boxes.length} 处标注${state.lightGizmo.enabled ? " + 3D主光源" : ""}）`, "success", 2600);
+}
+
+function renderHistoryPopover() {
+  if (!historyList) return;
+  historyList.innerHTML = "";
+  const hasAny = state.draftSnapshots.length > 0 || state.diskHistorySnapshots.length > 0;
+  if (!hasAny) {
+    historyList.innerHTML = `<div class="drawer-hint">暂无历史标注快照。点击上方按钮保存当前草稿，或导出一次标注后自动留存。</div>`;
+    return;
+  }
+  const addSection = (title, items, isDisk) => {
+    if (!items.length) return;
+    const sec = document.createElement("div");
+    sec.style.cssText = "font-size:10.5px;font-weight:700;opacity:0.72;padding:2px 2px 0";
+    sec.textContent = title;
+    historyList.appendChild(sec);
+    items.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "history-item";
+      const badgeText = isDisk
+        ? (item.sameImage ? "本图历史" : "同目录迁移")
+        : "会话草稿";
+      const countTxt = `${item.editCount || 0}改${item.protectCount ? `/${item.protectCount}保` : ""}${item.snapshot?.lightGizmo?.enabled ? " · ☀️" : ""}`;
+      btn.innerHTML = `
+        <div class="history-item-top">
+          <span>${isDisk ? (item.createdAt || item.fileName).replace("T", " ").slice(0, 16) : item.label}</span>
+          <span class="pill" style="font-size:10px;padding:1px 6px">${badgeText} · ${countTxt}</span>
+        </div>
+        <div class="history-item-sub">${item.summary || "点击一键恢复标注"}</div>
+      `;
+      btn.addEventListener("click", () => {
+        applySnapshotToCanvas(item.snapshot, isDisk ? item.fileName : item.label);
+      });
+      historyList.appendChild(btn);
+    });
+  };
+  addSection("本次会话草稿快照", state.draftSnapshots, false);
+  addSection("同目录历史导出记录（_annotations）", state.diskHistorySnapshots, true);
 }
 
 function renderModeUI() {
@@ -2180,7 +2481,11 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     state.splitRatio = 0.5;
     state.baseImgEl = null;
     state.baseImagePath = baseImagePath || "";
+    state.diskHistorySnapshots = Array.isArray(data.historySnapshots) ? data.historySnapshots : [];
+    state.lightGizmo.enabled = false;
+    renderLightGizmo();
     updateSplitAndAlignUI();
+    updateHistoryBadge();
     if (!state.projectDir && data.dir) {
       state.projectDir = data.dir;
       dirInput.value = data.dir;
@@ -2217,7 +2522,14 @@ async function openImageByPath(imagePath, baseImagePath = "") {
     resizeCanvas();
     fitToView();
     renderBoxList();
-    showToast(`已载入 ${data.name}（${data.origWidth}×${data.origHeight}）`, "success", 2200);
+    const sameHistCnt = state.diskHistorySnapshots.filter((x) => x.sameImage).length;
+    showToast(
+      sameHistCnt > 0
+        ? `已载入 ${data.name}（发现 ${sameHistCnt} 份本图历史标注，点顶栏「🕘 快照」可一键回载）`
+        : `已载入 ${data.name}（${data.origWidth}×${data.origHeight}）`,
+      "success",
+      sameHistCnt > 0 ? 3400 : 2200
+    );
   } catch (err) {
     showToast(`加载失败: ${err.message || err}`, "error", 4500);
   } finally {
@@ -2453,8 +2765,8 @@ async function exportAndDispatch(copyOnly = false) {
     showToast("请先在图片上标注要提取的物件区域，或在下方填写补充说明", "error", 3600);
     return;
   }
-  if (state.taskMode === "edit" && state.boxes.length === 0 && !globalNote && !aspectSt.isChanged) {
-    showToast("请先在图片上标注至少一个区域、切换目标画幅，或在下方填写整图补充说明", "error", 3600);
+  if (state.taskMode === "edit" && state.boxes.length === 0 && !globalNote && !aspectSt.isChanged && !state.lightGizmo.enabled) {
+    showToast("请先在图片上标注至少一个区域、启用 3D 主光源、切换目标画幅，或在下方填写整图补充说明", "error", 3600);
     return;
   }
 
@@ -2484,6 +2796,10 @@ async function exportAndDispatch(copyOnly = false) {
       comfyAiStrength: !legacyCompat && state.engineMode === "comfy_route_c" ? validAiStrength : undefined,
       comfyFast: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyFastCheck?.checked ?? state.comfyFast) : undefined,
       comfyRelight: !legacyCompat && state.engineMode === "comfy_route_c" ? Boolean(comfyRelightCheck?.checked ?? state.comfyRelight) : undefined,
+      lightGizmo:
+        !legacyCompat && state.lightGizmo.enabled
+          ? { ...state.lightGizmo, ...buildLightGizmoPrompts(state.lightGizmo) }
+          : undefined,
       taskMode: state.taskMode,
       splitLayers: state.taskMode === "split" ? state.splitLayers : undefined,
       refImages: state.refImages.map((r) => ({ path: r.path, role: r.role || "material" })),
@@ -2555,6 +2871,8 @@ async function exportAndDispatch(copyOnly = false) {
       showToast(data.error || "导出标注失败", "error", 4500);
       return;
     }
+
+    saveCurrentDraftSnapshot(`已导出 ${new Date().toTimeString().slice(0, 8)}`);
 
     if (!copyOnly && state.canMessage) {
       setBusy(true, "正在发送给当前对话...");
@@ -3288,8 +3606,95 @@ if (matChipGrid) {
 btnMatQuick?.addEventListener("click", () => {
   const open = !matQuickPanel?.classList.contains("open");
   matQuickPanel?.classList.toggle("open", open);
-  btnMatQuick.textContent = open ? "🧱 主材快换 ▴" : "🧱 主材快换 ▾";
+  btnMatQuick.textContent = open ? "🧱 主材 ▴" : "🧱 主材 ▾";
 });
+const toggleLightGizmoPanel = (forceOpen) => {
+  if (!lightGizmoPanel) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : !lightGizmoPanel.classList.contains("open");
+  lightGizmoPanel.classList.toggle("open", open);
+  renderLightGizmo();
+};
+btnLightGizmo?.addEventListener("click", () => toggleLightGizmoPanel());
+btnSubLightGizmo?.addEventListener("click", () => toggleLightGizmoPanel(true));
+lightGizmoEnable?.addEventListener("change", () => {
+  state.lightGizmo.enabled = Boolean(lightGizmoEnable.checked);
+  if (state.lightGizmo.enabled) enableLightGizmoAndLinkRouteC();
+  else {
+    renderLightGizmo();
+    updateSendButtonLabel();
+  }
+});
+btnLightGizmoReset?.addEventListener("click", () => {
+  state.lightGizmo = { enabled: false, azimuth: -45, elevation: 38, tempK: 3000, intensity: 90, style: "morning_left" };
+  renderLightGizmo();
+  updateSendButtonLabel();
+  showToast("已关闭并重置 3D 主光源方向控制", "info", 1800);
+});
+gizmoAzRange?.addEventListener("input", () => {
+  state.lightGizmo.azimuth = Number(gizmoAzRange.value);
+  state.lightGizmo.style = "custom";
+  enableLightGizmoAndLinkRouteC();
+});
+gizmoElRange?.addEventListener("input", () => {
+  state.lightGizmo.elevation = Number(gizmoElRange.value);
+  state.lightGizmo.style = "custom";
+  enableLightGizmoAndLinkRouteC();
+});
+gizmoIntRange?.addEventListener("input", () => {
+  state.lightGizmo.intensity = Number(gizmoIntRange.value);
+  enableLightGizmoAndLinkRouteC();
+});
+gizmoTempRow?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-temp]");
+  if (!btn) return;
+  state.lightGizmo.tempK = Number(btn.dataset.temp) || 3000;
+  enableLightGizmoAndLinkRouteC();
+});
+gizmoPresetRow?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-preset]");
+  if (!btn) return;
+  const preset = LIGHT_GIZMO_PRESETS[btn.dataset.preset];
+  if (!preset) return;
+  state.lightGizmo = { ...state.lightGizmo, ...preset, style: btn.dataset.preset, enabled: true };
+  enableLightGizmoAndLinkRouteC();
+  showToast(`已切换 3D 主光源预设：${preset.label}`, "success", 1800);
+});
+if (lightGizmoSvg) {
+  const updateSphereFromPointer = (clientX, clientY) => {
+    const rect = lightGizmoSvg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = ((clientX - rect.left) / rect.width) * 140 - 70;
+    const ny = ((clientY - rect.top) / rect.height) * 120 - 60;
+    state.lightGizmo.azimuth = Math.max(-180, Math.min(180, Math.round((nx / 42) * 110)));
+    state.lightGizmo.elevation = Math.max(-20, Math.min(80, Math.round((-ny / 42) * 75)));
+    state.lightGizmo.style = "custom";
+    enableLightGizmoAndLinkRouteC();
+  };
+  lightGizmoSvg.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    lightGizmoSvg.setPointerCapture(e.pointerId);
+    updateSphereFromPointer(e.clientX, e.clientY);
+  });
+  lightGizmoSvg.addEventListener("pointermove", (e) => {
+    if (!lightGizmoSvg.hasPointerCapture(e.pointerId)) return;
+    updateSphereFromPointer(e.clientX, e.clientY);
+  });
+  lightGizmoSvg.addEventListener("pointerup", (e) => {
+    if (lightGizmoSvg.hasPointerCapture(e.pointerId)) {
+      lightGizmoSvg.releasePointerCapture(e.pointerId);
+    }
+  });
+}
+btnHistorySnap?.addEventListener("click", () => {
+  if (!historyPopover) return;
+  const open = !historyPopover.classList.contains("open");
+  historyPopover.classList.toggle("open", open);
+  if (open) renderHistoryPopover();
+});
+btnCloseHistory?.addEventListener("click", () => {
+  historyPopover?.classList.remove("open");
+});
+btnSaveDraftSnap?.addEventListener("click", () => saveCurrentDraftSnapshot());
 btnWandTool?.addEventListener("click", () => setTool("wand"));
 btnArrowTool?.addEventListener("click", () => setTool("arrow"));
 btnPanTool.addEventListener("click", () => setTool("pan"));
@@ -3744,7 +4149,7 @@ if (guardSwitchBar) {
 new ResizeObserver(() => resizeCanvas()).observe(canvasWrap);
 
 // Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: "JOYUAN 改图画板", version: "2.6.0" }, {});
+const app = new App({ name: "JOYUAN 改图画板", version: "2.7.0" }, {});
 
 function handleToolPayload(structured) {
   if (!structured || typeof structured !== "object") return;
@@ -3827,6 +4232,8 @@ async function boot() {
   resizeCanvas();
   applyEngineModeUI();
   renderGuardSwitchBar();
+  renderLightGizmo();
+  updateHistoryBadge();
   updateSubToolbar();
   renderBoxList();
   renderLexicon();

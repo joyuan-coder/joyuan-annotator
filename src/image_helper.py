@@ -149,6 +149,126 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def _collect_history_snapshots(img_path: Path, limit: int = 8) -> list[dict]:
+    """Scan sibling _annotations/ folders for reusable annotation history JSON snapshots."""
+    candidate_dirs: list[Path] = []
+    parent = img_path.parent
+    if parent.name.lower() == "ai":
+        candidate_dirs.append(parent / "_annotations")
+    else:
+        candidate_dirs.append(parent / "AI" / "_annotations")
+        candidate_dirs.append(parent / "_annotations")
+
+    files: list[Path] = []
+    seen_dirs: set[str] = set()
+    for d in candidate_dirs:
+        key = str(d).lower()
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        if d.is_dir():
+            files.extend(d.glob("*_annotations_*.json"))
+
+    if not files:
+        return []
+
+    img_stem_l = img_path.stem.lower()
+    img_res_l = str(img_path.resolve()).lower()
+
+    def sort_key(fp: Path) -> tuple[int, float]:
+        same = 1 if fp.name.lower().startswith(f"{img_stem_l}_annotations_") else 0
+        try:
+            mt = fp.stat().st_mtime
+        except OSError:
+            mt = 0.0
+        return (same, mt)
+
+    files.sort(key=sort_key, reverse=True)
+    out: list[dict] = []
+    for fp in files[: limit * 2]:
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        raw_boxes = raw.get("boxes") if isinstance(raw.get("boxes"), list) else []
+        restorable_boxes: list[dict] = []
+        edit_cnt = 0
+        prot_cnt = 0
+        snippets: list[str] = []
+        for b in raw_boxes:
+            if not isinstance(b, dict):
+                continue
+            role = (b.get("role") or "edit").strip().lower()
+            shape = (b.get("shape") or "rect").strip().lower()
+            norm = b.get("norm") if isinstance(b.get("norm"), list) and len(b.get("norm")) == 4 else [0.1, 0.1, 0.3, 0.3]
+            item: dict = {
+                "role": "protect" if role == "protect" else "edit",
+                "shape": shape if shape in ("rect", "polygon", "pin", "light_strip") else "rect",
+                "x1": float(norm[0]),
+                "y1": float(norm[1]),
+                "x2": float(norm[2]),
+                "y2": float(norm[3]),
+                "tag": str(b.get("tag") or ""),
+                "instruction": str(b.get("instruction") or ""),
+                "hexColor": str(b.get("hex_color") or ""),
+                "refImagePath": str(b.get("ref_image_path") or ""),
+            }
+            if shape == "light_strip" and isinstance(b.get("line"), dict):
+                ln = b["line"].get("norm")
+                if isinstance(ln, list) and len(ln) == 4:
+                    item["line"] = {"x1": float(ln[0]), "y1": float(ln[1]), "x2": float(ln[2]), "y2": float(ln[3])}
+                if isinstance(b.get("light_meta"), dict):
+                    item["lightMeta"] = b["light_meta"]
+            if isinstance(b.get("arrow"), dict):
+                af = b["arrow"].get("from")
+                at = b["arrow"].get("to")
+                if isinstance(af, list) and len(af) == 2 and isinstance(at, list) and len(at) == 2:
+                    item["arrow"] = {"fromX": float(af[0]), "fromY": float(af[1]), "toX": float(at[0]), "toY": float(at[1])}
+            if role == "protect":
+                prot_cnt += 1
+            else:
+                edit_cnt += 1
+                txt = (item["tag"] or item["instruction"]).strip()
+                if txt and len(snippets) < 2:
+                    snippets.append(txt[:28])
+            restorable_boxes.append(item)
+
+        src_s = str(raw.get("source_image") or "").lower()
+        same_img = (src_s == img_res_l) or fp.name.lower().startswith(f"{img_stem_l}_annotations_")
+        lg = raw.get("light_gizmo") if isinstance(raw.get("light_gizmo"), dict) else None
+        if not restorable_boxes and not (lg and lg.get("enabled")) and not (raw.get("global_note") or "").strip():
+            continue
+        summary = " / ".join(snippets)
+        if not summary and lg and lg.get("enabled"):
+            summary = f"3D主光源 方位{lg.get('azimuth', 0)}°/仰角{lg.get('elevation', 35)}°"
+        if not summary:
+            summary = (str(raw.get("global_note") or "")[:36]) or "历史标注快照"
+
+        out.append({
+            "fileName": fp.name,
+            "path": str(fp.resolve()),
+            "createdAt": str(raw.get("created_at") or ""),
+            "sameImage": same_img,
+            "editCount": edit_cnt,
+            "protectCount": prot_cnt,
+            "boxCount": len(restorable_boxes),
+            "summary": summary,
+            "snapshot": {
+                "boxes": restorable_boxes,
+                "globalNote": str(raw.get("global_note") or ""),
+                "guardSwitches": raw.get("guard_switches") if isinstance(raw.get("guard_switches"), list) else [],
+                "lightGizmo": lg,
+                "aspectRatio": str(raw.get("requested_aspect_ratio") or "auto"),
+                "sizeTier": str(raw.get("size_tier") or "1K"),
+            },
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def cmd_load(req: dict) -> dict:
     p = normalize_path(req.get("imagePath", ""))
     if not p.is_file():
@@ -189,6 +309,7 @@ def cmd_load(req: dict) -> dict:
         quality -= 10
 
     b64 = base64.b64encode(raw_bytes).decode("ascii")
+    history_snaps = _collect_history_snapshots(p, limit=8)
     return {
         "ok": True,
         "path": str(p.resolve()),
@@ -201,6 +322,7 @@ def cmd_load(req: dict) -> dict:
         "fileSizeBytes": file_size,
         "previewBytes": len(raw_bytes),
         "dataUrl": f"data:image/jpeg;base64,{b64}",
+        "historySnapshots": history_snaps,
     }
 
 
@@ -524,6 +646,34 @@ def cmd_export(req: dict) -> dict:
     comfy_fast = bool(req.get("comfyFast", True))
     comfy_relight = bool(req.get("comfyRelight", False))
 
+    raw_gizmo = req.get("lightGizmo") if isinstance(req.get("lightGizmo"), dict) else None
+    light_gizmo: dict | None = None
+    if raw_gizmo and bool(raw_gizmo.get("enabled")):
+        az = int(round(max(-180.0, min(180.0, float(raw_gizmo.get("azimuth", -45))))))
+        el = int(round(max(-30.0, min(85.0, float(raw_gizmo.get("elevation", 38))))))
+        tk = int(round(max(2000.0, min(8000.0, float(raw_gizmo.get("tempK", 3000))))))
+        inten = int(round(max(20.0, min(180.0, float(raw_gizmo.get("intensity", 90))))))
+        dir_zh = "右侧主光" if az > 25 else ("左侧主光" if az < -25 else "正面主光")
+        dir_en = "from the right" if az > 25 else ("from the left" if az < -25 else "frontal")
+        shadow_en = "casting soft shadows toward the left" if az > 25 else ("casting soft shadows toward the right" if az < -25 else "casting balanced rearward contact shadows")
+        elev_zh = "高位俯照" if el >= 45 else ("低位掠射长影" if el <= 15 else "中位自然斜照")
+        elev_en = "high overhead angle" if el >= 45 else ("low raking golden grazing angle" if el <= 15 else "medium architectural diagonal angle")
+        p_zh = (str(raw_gizmo.get("promptZh") or "").strip()) or f"{dir_zh}（方位角 {az}° · {elev_zh} {el}°），主光色温 {tk}K，光强 {inten}%"
+        p_en = (str(raw_gizmo.get("promptEn") or "").strip()) or (
+            f"Primary architectural key light entering {dir_en} (azimuth {az} deg) at a {elev_en} (elevation {el} deg), "
+            f"{tk}K color temperature, {inten}% intensity, {shadow_en} with physically believable inverse-square falloff."
+        )
+        light_gizmo = {
+            "enabled": True,
+            "azimuth": az,
+            "elevation": el,
+            "tempK": tk,
+            "intensity": inten,
+            "style": str(raw_gizmo.get("style") or "natural"),
+            "promptZh": p_zh,
+            "promptEn": p_en,
+        }
+
     task_mode = (req.get("taskMode") or "edit").strip().lower()
     if task_mode not in ("edit", "cutout", "split", "segment"):
         task_mode = "edit"
@@ -632,8 +782,8 @@ def cmd_export(req: dict) -> dict:
 
     if task_mode == "cutout" and not boxes and not global_note:
         return {"ok": False, "error": "请至少标注一个要提取的物件区域，或填写补充说明。"}
-    if task_mode == "edit" and not boxes and not global_note and not aspect_changed:
-        return {"ok": False, "error": "请至少标注一个修改区域、切换新的目标画幅比例，或填写整图修改说明。"}
+    if task_mode == "edit" and not boxes and not global_note and not aspect_changed and not light_gizmo:
+        return {"ok": False, "error": "请至少标注一个修改区域、启用 3D 主光源、切换目标画幅，或填写整图修改说明。"}
 
     max_render_edge = 2048
     if max(orig_w, orig_h) > max_render_edge:
@@ -953,8 +1103,8 @@ def cmd_export(req: dict) -> dict:
         exported_edits.append(rec_e)
         exported_boxes.append(rec_e)
 
-    if task_mode == "edit" and not exported_edits and not global_note and not aspect_changed:
-        return {"ok": False, "error": "请至少标注一个修改区域、切换新的目标画幅比例，或填写整图修改说明（仅标保护区无法确定修改目标）。"}
+    if task_mode == "edit" and not exported_edits and not global_note and not aspect_changed and not light_gizmo:
+        return {"ok": False, "error": "请至少标注一个修改区域、启用 3D 主光源、切换目标画幅，或填写整图修改说明（仅标保护区无法确定修改目标）。"}
 
     if exported_protects:
         full_mask = ImageChops.subtract(full_mask, protect_mask)
@@ -1017,6 +1167,7 @@ def cmd_export(req: dict) -> dict:
         "restore_composite": restore_composite,
         "guard_switches": guard_switches,
         "recipe_hint": recipe_hint,
+        "light_gizmo": light_gizmo,
         "global_note": global_note,
         "boxes": exported_boxes,
         "edit_boxes": exported_edits,
@@ -1042,7 +1193,7 @@ def cmd_export(req: dict) -> dict:
                 f"{eb.get('tag', '')} {eb.get('instruction', '')}" for eb in exported_edits
             )
             all_text = f"{recipe_hint} {global_note} {joined_box_text}".lower()
-            if comfy_relight or has_light_strip or any(kw in all_text for kw in light_keywords):
+            if comfy_relight or has_light_strip or light_gizmo or any(kw in all_text for kw in light_keywords):
                 effective_edit_type = "lighting"
             elif (
                 any("材质" in (eb.get("tag") or "") for eb in exported_edits)
@@ -1259,6 +1410,12 @@ def cmd_export(req: dict) -> dict:
         if global_note:
             lines.append(f"### 整图补充说明\n{global_note}\n")
 
+        if light_gizmo:
+            lines.append("### ☀️ 3D 主光源方向与物理影调控制（3D Light Gizmo）")
+            lines.append(f"- **中文打光方向**：{light_gizmo['promptZh']}（严禁改变原建筑结构几何、材质造型与品牌标识，仅按此主光入射角重塑空间明暗过渡与真实投影落向）。")
+            lines.append(f"- **物理布光英文描述**：`{light_gizmo['promptEn']}`")
+            lines.append("")
+
         if guard_switches:
             guard_desc_map = {
                 "lock_geometry": "严格锁死原图相机机位、两点透视、墙柱结构、开口比例与构图，严禁任何几何漂移",
@@ -1288,6 +1445,9 @@ def cmd_export(req: dict) -> dict:
                             "protect_mask_image": protect_mask_saved_path,
                             "remove_all_guide_overlays": True,
                         },
+                        "layer3_scene_lighting": {
+                            "light_gizmo": light_gizmo,
+                        } if light_gizmo else None,
                         "layer5_camera_photography": {
                             "exclusions": "No CGI plastic gloss, no extra unrequested light fixtures, no remaining colored boxes/badges/arrows."
                         },
@@ -1364,6 +1524,7 @@ def cmd_export(req: dict) -> dict:
         "stylePreset": style_preset,
         "guardSwitches": guard_switches,
         "recipeHint": recipe_hint,
+        "lightGizmo": light_gizmo,
         "refCount": len(ref_items),
         "message": "\n".join(lines),
         "meta": meta,

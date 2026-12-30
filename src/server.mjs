@@ -1031,6 +1031,7 @@ function syncAnnotatorToCockpitState(params, res) {
       editCount: res.editCount ?? (res.boxCount ?? 0),
       protectCount: res.protectCount ?? 0,
       comfyAiStrength: typeof params.comfyAiStrength === "number" ? params.comfyAiStrength : null,
+      lightGizmo: params.lightGizmo?.enabled ? params.lightGizmo : null,
     };
     fs.writeFileSync(stateFile, JSON.stringify(stateObj, null, 2), "utf8");
   } catch {
@@ -1054,6 +1055,19 @@ server.registerTool(
       comfyAiStrength: z.number().min(0.1).max(1.0).optional(),
       comfyFast: z.boolean().optional(),
       comfyRelight: z.boolean().optional(),
+      lightGizmo: z
+        .object({
+          enabled: z.boolean(),
+          azimuth: z.number(),
+          elevation: z.number(),
+          tempK: z.number().optional(),
+          intensity: z.number().optional(),
+          style: z.string().optional(),
+          promptZh: z.string().optional(),
+          promptEn: z.string().optional(),
+        })
+        .nullable()
+        .optional(),
       taskMode: z.enum(["edit", "cutout", "split", "segment"]).optional(),
       splitLayers: z.array(z.string()).optional(),
       refImagePaths: z.array(z.string()).max(3).optional(),
